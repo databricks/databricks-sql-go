@@ -418,14 +418,14 @@ func (k *KernelBackend) applyKernelTLS(cfg *C.KernelSessionConfig) error {
 	return nil
 }
 
-// applyProxy forwards the HTTP proxy config to the session config. The URL is set
-// when either the environment configured one for this endpoint or the caller
-// supplied one via WithKernelProxy (resolveKernelProxy decides which). The
-// optional basic-auth credentials and bypass list ride along; each is NULL when
-// empty (the env path folds credentials into the URL and consumes NO_PROXY during
-// resolution, so it leaves them empty — Go's proxy-env convention). A no-op when
-// ProxyURL is empty (direct connection). The kernel applies the URL as an explicit
-// override of its own env-var behavior.
+// applyProxy forwards the HTTP or SOCKS proxy config to the session config. The URL
+// is set when either the environment configured one or the caller supplied one via
+// WithKernelProxy (resolveKernelProxy decides which). The optional credentials and
+// bypass list ride along; each is NULL when empty. The env path keeps credentials
+// in the URL userinfo and sets the bypass list from NO_PROXY, translated to the
+// kernel's matching rules. A no-op when ProxyURL is empty, which leaves proxy
+// selection to the kernel's own env-var handling. The kernel applies the URL as an
+// explicit override of that env-var behavior.
 func (k *KernelBackend) applyProxy(cfg *C.KernelSessionConfig) error {
 	if k.cfg.ProxyURL == "" {
 		return nil
