@@ -217,7 +217,9 @@ func TestKernelE2EErrorTelemetryCategory(t *testing.T) {
 	)
 	defer db.Close() //nolint:errcheck // closed and checked below; this covers early failures
 
-	_, qErr := db.ExecContext(context.Background(), "INSERT INTO does_not_exist_xxxxxxxx VALUES (1)")
+	// A missing-table SELECT fails with 42P01 on both warehouse legs; Reyden rejects
+	// INSERT INTO before resolving the table (0A000).
+	_, qErr := db.ExecContext(context.Background(), "SELECT * FROM does_not_exist_xxxxxxxx")
 	var execErr dbsqlerr.DBExecutionError
 	if !errors.As(qErr, &execErr) {
 		t.Fatalf("expected a DBExecutionError for the bad-table statement, got %v", qErr)
