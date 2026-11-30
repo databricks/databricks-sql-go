@@ -14,6 +14,8 @@ type columnReader func(int) (any, error)
 
 var errNativeInterval = errors.New("unsupported native interval")
 
+// arrays must be the arrays assigned to the holders by setRecord: the bitmap
+// shortcut must read validity from the same data as the value reader.
 func (rv *rowValues) bindReaders(columns []colInfo, cfg config.ArrowConfig, arrays []arrow.Array) {
 	if len(rv.readers) != len(rv.columnValueHolders) {
 		rv.readers = make([]columnReader, len(rv.columnValueHolders))

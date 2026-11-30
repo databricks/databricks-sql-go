@@ -1613,9 +1613,10 @@ func TestArrowRowScanner(t *testing.T) {
 }
 
 type fakeColumnValues struct {
-	fnValue   func(int) any
-	fnIsNull  func(int) bool
-	fnRelease func()
+	fnValue         func(int) any
+	fnIsNull        func(int) bool
+	fnRelease       func()
+	fnSetValueArray func(arrow.ArrayData) error
 }
 
 func (fc *fakeColumnValues) Value(i int) (any, error) {
@@ -1639,6 +1640,9 @@ func (fc *fakeColumnValues) Release() {
 }
 
 func (cv *fakeColumnValues) SetValueArray(colData arrow.ArrayData) error {
+	if cv.fnSetValueArray != nil {
+		return cv.fnSetValueArray(colData)
+	}
 	return nil
 }
 

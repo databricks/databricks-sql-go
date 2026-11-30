@@ -142,7 +142,7 @@ func TestBoundReadersRebindAndRelease(t *testing.T) {
 	require.Equal(t, int32(402), destination[0])
 }
 
-func TestBoundReadersSurviveRecordRelease(t *testing.T) {
+func TestBoundReadersPreserveValuesAfterCallerRelease(t *testing.T) {
 	pool := memory.NewCheckedAllocator(memory.DefaultAllocator)
 	defer pool.AssertSize(t, 0)
 	builder := array.NewInt32Builder(pool)
@@ -374,7 +374,7 @@ func TestBoundScanRowAfterCloseFails(t *testing.T) {
 	var output bytes.Buffer
 	scanner.DBSQLLogger = &dbsqllog.DBSQLLogger{Logger: dbsqllog.Logger.Output(&output)}
 	for _, row := range []int64{41, 42} {
-		require.EqualError(t, scanner.ScanRow(destination, row), "databricks: driver error: row scanner closed")
+		require.EqualError(t, scanner.ScanRow(destination, row), "databricks: driver error: databricks: row scanner closed")
 		require.Equal(t, int32(1234567), destination[0])
 	}
 	require.Empty(t, output.String())
@@ -407,11 +407,82 @@ func TestBoundScanRowRequiresHoldersAndReaders(t *testing.T) {
 				scanner.rowValues.readers = nil
 			}
 			require.NotPanics(t, func() {
-				require.ErrorContains(t, scanner.ScanRow(destination, 41), "row scanner column readers and holders do not match destination")
+				require.ErrorContains(t, scanner.ScanRow(destination, 41), errArrowRowsReaderMismatch)
 			})
 			require.Equal(t, int32(1234567), destination[0])
 		})
 	}
+}
+
+func TestBoundScanRowRejectsExtraDestinationColumns(t *testing.T) {
+	builder := array.NewInt32Builder(memory.DefaultAllocator)
+	defer builder.Release()
+	builder.Append(7)
+	values := builder.NewArray()
+	defer values.Release()
+	scanner := readerTestScanner([]arrow.Field{{Name: "number", Type: arrow.PrimitiveTypes.Int32}}, []cli_service.TTypeId{cli_service.TTypeId_INT_TYPE}, config.ArrowConfig{}, time.UTC, []arrow.Array{values})
+	defer scanner.Close()
+	destination := []driver.Value{"first", "second"}
+	require.ErrorContains(t, scanner.ScanRow(destination, 41), errArrowRowsReaderMismatch)
+	require.Equal(t, []driver.Value{"first", "second"}, destination)
+}
+
+func TestRowValuesSetRecordRequiresReaders(t *testing.T) {
+	builder := array.NewInt32Builder(memory.DefaultAllocator)
+	defer builder.Release()
+	builder.Append(7)
+	values := builder.NewArray()
+	defer values.Release()
+	schema := arrow.NewSchema([]arrow.Field{{Name: "number", Type: arrow.PrimitiveTypes.Int32}}, nil)
+	record := &sparkArrowRecord{Delimiter: rowscanner.NewDelimiter(41, 1), RecordBatch: array.NewRecordBatch(schema, []arrow.Array{values}, 1)}
+	defer record.Release()
+	containers := newRowValues(rowscanner.NewDelimiter(39, 2), []columnValues{nil})
+	defer containers.Close()
+	containers.readers = []columnReader{func(int) (any, error) { return "stale", nil }}
+	require.ErrorContains(t, containers.setRecord(record, []colInfo{{dbType: cli_service.TTypeId_INT_TYPE}}, config.ArrowConfig{}), errArrowRowsReaderMismatch)
+	require.Nil(t, containers.readers)
+	require.Zero(t, containers.Count())
+	require.False(t, containers.Contains(39))
+	require.False(t, containers.Contains(41))
+}
+
+func TestBoundScanRowSetRecordFailureIsSticky(t *testing.T) {
+	builder := array.NewInt32Builder(memory.DefaultAllocator)
+	defer builder.Release()
+	builder.Append(7)
+	builder.AppendNull()
+	values := builder.NewArray()
+	defer values.Release()
+	scanner := readerTestScanner([]arrow.Field{{Name: "number", Type: arrow.PrimitiveTypes.Int32, Nullable: true}}, []cli_service.TTypeId{cli_service.TTypeId_INT_TYPE}, config.ArrowConfig{}, time.UTC, []arrow.Array{values}, []arrow.Array{values})
+	defer scanner.Close()
+	setError := fmt.Errorf("set failed")
+	setCalls := 0
+	scanner.rowValues = newRowValues(rowscanner.NewDelimiter(39, 2), []columnValues{&fakeColumnValues{
+		fnValue: func(row int) any { return values.(*array.Int32).Value(row) },
+		fnSetValueArray: func(arrow.ArrayData) error {
+			setCalls++
+			if setCalls == 1 {
+				return setError
+			}
+			return nil
+		},
+	}})
+	scanner.rowValues.readers = []columnReader{func(int) (any, error) { return "stale", nil }}
+	destination := []driver.Value{"unchanged"}
+	first := scanner.ScanRow(destination, 41)
+	require.EqualError(t, first, "databricks: driver error: databricks: failed setting column values: set failed")
+	require.ErrorIs(t, first, setError)
+	require.Nil(t, scanner.rowValues.readers)
+	require.Zero(t, scanner.rowValues.Count())
+	require.False(t, scanner.rowValues.Contains(39))
+	for _, row := range []int64{39, 41, 42, 43, 44} {
+		require.NotPanics(t, func() {
+			require.Same(t, first, scanner.ScanRow(destination, row))
+		})
+		require.Equal(t, []driver.Value{"unchanged"}, destination)
+	}
+	require.Equal(t, 1, setCalls)
+	require.Equal(t, 1, scanner.batchIterator.(*fakeBatchIterator).callCount)
 }
 
 func TestBoundUnknownHolderOwnsNullSemantics(t *testing.T) {

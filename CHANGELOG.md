@@ -4,8 +4,8 @@
 
 ### Driver changes
 
-- Reduce Thrift row-scan CPU by binding scalar readers and null/type handling once per Arrow batch, without changing returned values.
-- **Behavior change:** Scanning a closed Thrift Arrow row scanner now returns "row scanner closed" instead of stale values, without logging an ERROR.
+- Reduce Thrift row-scan CPU by binding scalar readers and null/type handling once per Arrow record (databricks/databricks-sql-go#602).
+- **Behavior change:** Closed Thrift Arrow row scanners return an explicit error without logging an ERROR instead of stale values; destinations with more columns than Arrow holders now error instead of receiving NULL for missing columns (databricks/databricks-sql-go#602).
 - Render Thrift ARRAY, MAP and STRUCT values in linear time (databricks/databricks-sql-go#596).
 - **Behavior change:** Bound each whole-transfer Thrift CloudFetch download attempt, including `WithTransport`, by the existing 900s `ClientTimeout`, and omit the link's presigned query string from download errors (databricks/databricks-sql-go#475).
 - **Behavior change:** Without direct results, `ArrowIPCStreamIterator.SchemaBytes()` and `ArrowBatchIterator.Schema()` now retrieve result metadata without fetching data and return the result schema, including for empty results, and can return request or schema-conversion errors. Schemas inferred from Thrift metadata may differ from CloudFetch file schemas when server ArrowSchema is absent (databricks/databricks-sql-go#312).

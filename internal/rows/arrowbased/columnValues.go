@@ -53,6 +53,10 @@ func (rv *rowValues) setRecord(record SparkArrowRecord, columns []colInfo, cfg c
 		}
 	}
 	rv.bindReaders(columns, cfg, record.Columns())
+	if len(rv.readers) != len(rv.columnValueHolders) {
+		rv.readers = nil
+		return errors.New(errArrowRowsReaderMismatch)
+	}
 	rv.Delimiter = rowscanner.NewDelimiter(record.Start(), record.Count())
 	return nil
 }

@@ -78,6 +78,7 @@ type arrowRowScanner struct {
 
 	batchIterator BatchIterator
 	closed        bool
+	scanError     dbsqlerr.DBError
 }
 
 // Make sure arrowRowScanner fulfills the RowScanner interface
@@ -199,18 +200,15 @@ func (ars *arrowRowScanner) ScanRow(
 	destination []driver.Value,
 	rowNumber int64) dbsqlerr.DBError {
 
-	if ars != nil && ars.closed {
-		return dbsqlerrint.NewDriverError(ars.ctx, "row scanner closed", nil)
-	}
-
 	// load the Arrow batch for the specified row, if necessary
 	err := ars.loadBatchFor(rowNumber)
 	if err != nil {
 		return err
 	}
-	if len(ars.rowValues.readers) != len(ars.rowValues.columnValueHolders) || len(destination) != len(ars.rowValues.columnValueHolders) {
-		return dbsqlerrint.NewDriverError(ars.ctx, "row scanner column readers and holders do not match destination", nil)
+	if len(destination) != len(ars.rowValues.readers) {
+		return dbsqlerrint.NewDriverError(ars.ctx, errArrowRowsReaderMismatch, nil)
 	}
+	readers := ars.rowValues.readers[:len(destination)]
 
 	// if no location is provided default to UTC
 	if ars.location == nil {
@@ -225,7 +223,7 @@ func (ars *arrowRowScanner) ScanRow(
 
 		// Bound readers handle both NULLs and column-specific conversions.
 		var err1 error
-		destination[i], err1 = ars.rowValues.readers[i](rowIndex)
+		destination[i], err1 = readers[i](rowIndex)
 		if err1 != nil {
 			col := ars.colInfo[i]
 			if errors.Is(err1, errNativeInterval) {
@@ -250,6 +248,9 @@ func (ars *arrowRowScanner) loadBatchFor(rowNumber int64) dbsqlerr.DBError {
 	if ars == nil {
 		return dbsqlerrint.NewDriverError(context.Background(), errArrowRowsNoArrowBatches, nil)
 	}
+	if ars.closed {
+		return dbsqlerrint.NewDriverError(ars.ctx, errArrowRowsScannerClosed, nil)
+	}
 
 	if ars.batchIterator == nil {
 		return dbsqlerrint.NewDriverError(ars.ctx, errArrowRowsNoArrowBatches, nil)
@@ -258,6 +259,9 @@ func (ars *arrowRowScanner) loadBatchFor(rowNumber int64) dbsqlerr.DBError {
 	// if the batch already loaded we can just return
 	if ars.rowValues != nil && ars.rowValues.Contains(rowNumber) {
 		return nil
+	}
+	if ars.scanError != nil {
+		return ars.scanError
 	}
 
 	// check for things like going backwards, rowNumber < 0, etc.
@@ -298,7 +302,8 @@ func (ars *arrowRowScanner) loadBatchFor(rowNumber int64) dbsqlerr.DBError {
 	}
 
 	if err := ars.rowValues.setRecord(sar, ars.colInfo, ars.ArrowConfig); err != nil {
-		return dbsqlerrint.NewDriverError(ars.ctx, errArrowRowsMakeColumnValueContainers, err)
+		ars.scanError = dbsqlerrint.NewDriverError(ars.ctx, errArrowRowsSetColumnValues, err)
+		return ars.scanError
 	}
 	return nil
 }

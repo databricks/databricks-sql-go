@@ -13,6 +13,9 @@ var errArrowRowsConvertSchema = "databricks: arrow row scanner failed to convert
 var errArrowRowsSerializeSchema = "databricks: arrow row scanner failed to serialize schema"
 var errArrowRowsToTimestampFn = "databricks: arrow row scanner failed getting toTimestamp function"
 var errArrowRowsMakeColumnValueContainers = "databricks: failed creating column value container"
+var errArrowRowsSetColumnValues = "databricks: failed setting column values"
+var errArrowRowsScannerClosed = "databricks: row scanner closed"
+var errArrowRowsReaderMismatch = "databricks: row scanner column readers and holders do not match destination"
 var errArrowRowsNotArrowFormat = "databricks: result set is not in arrow format"
 
 const errArrowRowsCloudFetchDownloadFailure = "cloud fetch batch loader failed to download results"
