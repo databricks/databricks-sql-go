@@ -56,6 +56,22 @@ func TestProxyForEndpoint(t *testing.T) {
 			want:    "http://corp-proxy:3128",
 		},
 		{
+			// A port in the host wins over cfg.Port, so the endpoint stays parsable.
+			name: "host with its own port still resolves proxy",
+			cfg: func() *config.Config {
+				c := validCfg()
+				c.Host = "my-workspace.databricks.com:8443"
+				return c
+			}(),
+			resolve: func(r *http.Request) (*url.URL, error) {
+				if r.URL.Host != "my-workspace.databricks.com:8443" {
+					t.Errorf("endpoint host = %q, want the host's own port", r.URL.Host)
+				}
+				return proxyURL, nil
+			},
+			want: "http://corp-proxy:3128",
+		},
+		{
 			name:    "host excluded by NO_PROXY -> direct",
 			cfg:     validCfg(),
 			resolve: func(*http.Request) (*url.URL, error) { return nil, nil },
