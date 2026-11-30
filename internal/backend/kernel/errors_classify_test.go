@@ -227,7 +227,7 @@ func TestPortRejection(t *testing.T) {
 	invalid := &KernelError{Code: statusInvalidArgument, Message: kernelMsg}
 
 	t.Run("non-default port wraps both sentinels", func(t *testing.T) {
-		for _, port := range []uint16{1, 8443, 65535} {
+		for _, port := range []int{1, 8443, 65535, 70000} {
 			err := portRejection(port, invalid)
 			if !errors.Is(err, dbsqlerr.ErrInvalidKernelConfig) || !errors.Is(err, dbsqlerr.ErrNotSupportedByKernel) {
 				t.Errorf("port %d: err = %v, want both sentinels", port, err)

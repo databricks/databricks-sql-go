@@ -205,18 +205,18 @@ func toStatementError(err error) error {
 }
 
 // kernelDefaultPort is the https default. The kernel accepts it and changes nothing.
-const kernelDefaultPort uint16 = 443
+const kernelDefaultPort = 443
 
 // portRejection applies the WithPort error contract to a kernel_session_config_set_port
-// rejection. The kernel validates the port against the host already set, so an
-// InvalidArgument there is the kernel's verdict on the pair. A non-default port wraps both
-// ErrInvalidKernelConfig and ErrNotSupportedByKernel, so a caller can fall back to the
-// default backend with errors.Is. The kernel accepts the default port without validation;
+// rejection. The kernel validates the port (range and host pair) and returns InvalidArgument
+// for anything it rejects, so that is the kernel's verdict on the port. A non-default port
+// wraps both ErrInvalidKernelConfig and ErrNotSupportedByKernel, so a caller can fall back to
+// the default backend with errors.Is. The kernel accepts the default port without validation;
 // were it rejected, only ErrInvalidKernelConfig is wrapped. Port 0 (unset), other codes and
 // non-kernel errors pass through unchanged. Host setter errors are not passed here: they
 // run before the port is set. The kernel's message is already redacted, so the wrapper
 // adds no host text.
-func portRejection(port uint16, err error) error {
+func portRejection(port int, err error) error {
 	if err == nil || port == 0 {
 		return err
 	}

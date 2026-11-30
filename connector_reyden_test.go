@@ -228,7 +228,6 @@ func TestReydenReactiveRecovery(t *testing.T) {
 					"Lakehouse/RT is not supported for Thrift protocol")}, nil
 			},
 			func(ctx context.Context, cfg *config.Config) (backend.Backend, error) {
-				require.NoError(t, validateKernelPort(cfg.Port))
 				kernelCfg = buildKernelConfig(cfg, kernel.Auth{Mode: kernel.AuthPAT, Token: "test-token"})
 				return &fakeKernelBackend{}, nil
 			},
@@ -237,9 +236,9 @@ func TestReydenReactiveRecovery(t *testing.T) {
 
 		_, _, err := conn.openSessionWithReydenFallback(context.Background())
 		require.NoError(t, err)
-		// The host is passed through; the port reaches the kernel, which folds it.
+		// The host and port are passed through; the kernel validates the pair at connect.
 		assert.Equal(t, "reyden.example.com", kernelCfg.Host)
-		assert.Equal(t, uint16(8443), kernelCfg.Port)
+		assert.Equal(t, 8443, kernelCfg.Port)
 	})
 }
 

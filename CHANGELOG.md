@@ -4,7 +4,7 @@
 
 ### Driver changes
 
-- Honor `WithPort` and the DSN port on the kernel backend, including after automatic Reyden recovery, instead of rejecting a non-default port. A host the kernel can't combine with that port returns an error wrapping both `ErrInvalidKernelConfig` and `ErrNotSupportedByKernel`.
+- Pass `WithPort` and the DSN port to the kernel backend unchanged, including after automatic Reyden recovery, instead of rejecting a non-default port; IPv6 hosts need brackets. The kernel validates the port and host at connect, and a non-default port it rejects returns an error wrapping both `ErrInvalidKernelConfig` and `ErrNotSupportedByKernel` that never includes the host.
 - **Behavior change:** Bound each whole-transfer Thrift CloudFetch download attempt, including `WithTransport`, by the existing 900s `ClientTimeout`, and omit the link's presigned query string from download errors (databricks/databricks-sql-go#475).
 
 ## v2.0.0 (2026-11-23)

@@ -16,7 +16,7 @@ import (
 // Zero-valued fields are simply not applied unless documented otherwise.
 type Config struct {
 	Host        string // workspace hostname, no scheme; passed to the kernel unchanged
-	Port        uint16 // connection port; 0 leaves the host as given. Applied with kernel_session_config_set_port, which folds it into the host
+	Port        int    // connection port, passed to the kernel unchanged; 0 means unset. The kernel validates it (kernel_session_config_set_port)
 	HTTPPath    string // e.g. /sql/1.0/warehouses/abc123 (carries ?o= org routing)
 	WarehouseID string // bare warehouse id; preferred over HTTPPath when set
 	Auth        Auth   // PAT / OAuth M2M / OAuth U2M

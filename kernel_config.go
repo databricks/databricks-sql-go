@@ -78,12 +78,6 @@ func validateKernelConfigContext(ctx context.Context, cfg *config.Config) (kerne
 		return kernel.Auth{}, fmt.Errorf("databricks: a non-https protocol is %w "+
 			"(it connects over https); use the default (Thrift) backend", dbsqlerr.ErrNotSupportedByKernel)
 	}
-	// Port: only the uint16 range is checked here. The kernel folds a non-default port into
-	// the host and validates the host/port pair itself (kernel_session_config_set_port), and
-	// its InvalidArgument reaches the caller with the same sentinels (see portRejection).
-	if err := validateKernelPort(cfg.Port); err != nil {
-		return kernel.Auth{}, err
-	}
 	// Transport (WithTransport, a custom http.RoundTripper carrying a custom CA
 	// bundle / mTLS / proxy): the kernel uses its own Rust HTTP stack below the C
 	// ABI and never sees a Go RoundTripper, so a custom Transport would be silently
@@ -153,9 +147,9 @@ func validateKernelConfigContext(ctx context.Context, cfg *config.Config) (kerne
 // with newKernelBackend's kernel.Config assembly.
 func buildKernelConfig(cfg *config.Config, kauth kernel.Auth) kernel.Config {
 	kc := kernel.Config{
-		// The host goes through unchanged; the kernel applies Port (set_port).
+		// Host and Port go through unchanged; the kernel validates the pair (set_port).
 		Host:        cfg.Host,
-		Port:        uint16(cfg.Port), //nolint:gosec // G115: range-checked by validateKernelPort before this runs
+		Port:        cfg.Port,
 		HTTPPath:    cfg.HTTPPath,
 		WarehouseID: cfg.WarehouseID,
 		Auth:        kauth,
@@ -237,19 +231,6 @@ func buildKernelConfig(cfg *config.Config, kauth kernel.Auth) kernel.Config {
 	// nil leaves the kernel's own default policy in place.
 	kc.Retry = kernelRetryConfig(cfg)
 	return kc
-}
-
-// validateKernelPort checks the WithPort range the uint16 conversion needs. Everything
-// else about the port (the host it is folded into, an embedded port, credentials, a
-// path, an empty host) is the kernel's to validate when the session is opened. An
-// out-of-range port is never the default, so the rejection wraps ErrNotSupportedByKernel
-// as well as ErrInvalidKernelConfig.
-func validateKernelPort(port int) error {
-	if port < 0 || port > 65535 {
-		return fmt.Errorf("databricks: WithPort %d is out of range (want 1..65535, or 0 for the default): %w: %w",
-			port, dbsqlerr.ErrInvalidKernelConfig, dbsqlerr.ErrNotSupportedByKernel)
-	}
-	return nil
 }
 
 func kernelTelemetryConfig(cfg *config.Config) *kernel.TelemetryConfig {
