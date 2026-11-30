@@ -3,7 +3,6 @@
 package kernel
 
 import (
-	"bytes"
 	"context"
 	"database/sql/driver"
 	"encoding/json"
@@ -402,30 +401,6 @@ func TestKernelLogNoAllocWhenOff(t *testing.T) {
 	}
 }
 
-type kernelLogCapture struct {
-	mu     sync.Mutex
-	buffer bytes.Buffer
-}
-
-func (capture *kernelLogCapture) Write(data []byte) (int, error) {
-	capture.mu.Lock()
-	defer capture.mu.Unlock()
-	return capture.buffer.Write(data)
-}
-
-func (capture *kernelLogCapture) takeProbe() []byte {
-	capture.mu.Lock()
-	defer capture.mu.Unlock()
-	var probe []byte
-	for _, line := range bytes.Split(capture.buffer.Bytes(), []byte{'\n'}) {
-		if bytes.Contains(line, []byte("[kernel] step execute")) {
-			probe = append(probe, line...)
-		}
-	}
-	capture.buffer.Reset()
-	return probe
-}
-
 // TestKernelLogCtxEmitsCorrelation proves the positive half of the contract the
 // alloc test can't see: at debug level klogCtx actually EMITS through the shared
 // logger AND attaches connId/corrId/queryId, and at the default warn level it emits
@@ -460,7 +435,7 @@ func TestKernelLogCtxEmitsCorrelation(t *testing.T) {
 		CorrID  string `json:"corrId"`
 		QueryID string `json:"queryId"`
 	}
-	line := buf.takeProbe()
+	line := buf.takeProbe("[kernel] step execute")
 	if len(line) == 0 {
 		t.Fatal("klogCtx emitted nothing at debug level, want one line")
 	}
@@ -483,7 +458,7 @@ func TestKernelLogCtxEmitsCorrelation(t *testing.T) {
 		t.Fatal(err)
 	}
 	klogCtx(ctx, "step %s", "execute")
-	if got := buf.takeProbe(); len(got) != 0 {
+	if got := buf.takeProbe("[kernel] step execute"); len(got) != 0 {
 		t.Errorf("klogCtx emitted %q at warn level, want nothing", got)
 	}
 }

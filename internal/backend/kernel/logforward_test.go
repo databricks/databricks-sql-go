@@ -5,12 +5,40 @@ import (
 	"encoding/json"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/databricks/databricks-sql-go/v2/logger"
 	"github.com/rs/zerolog"
 )
+
+type kernelLogCapture struct {
+	mu     sync.Mutex
+	buffer bytes.Buffer
+}
+
+func (capture *kernelLogCapture) Write(data []byte) (int, error) {
+	capture.mu.Lock()
+	defer capture.mu.Unlock()
+	return capture.buffer.Write(data)
+}
+
+func (capture *kernelLogCapture) takeProbe(message string) []byte {
+	capture.mu.Lock()
+	defer capture.mu.Unlock()
+	var probe []byte
+	for _, line := range bytes.Split(capture.buffer.Bytes(), []byte{'\n'}) {
+		var record struct {
+			Message string `json:"message"`
+		}
+		if json.Unmarshal(line, &record) == nil && record.Message == message {
+			probe = append(probe, line...)
+		}
+	}
+	capture.buffer.Reset()
+	return probe
+}
 
 func TestLogSinkForwardMapsLevels(t *testing.T) {
 	cases := []struct {
@@ -27,15 +55,16 @@ func TestLogSinkForwardMapsLevels(t *testing.T) {
 	t.Cleanup(func() { logger.SetLogOutput(os.Stderr) })
 	emittedAt := time.Now()
 	for _, tc := range cases {
-		var buf bytes.Buffer
+		var buf kernelLogCapture
 		// The sink forwards through the shared output; point it at a buffer to
 		// capture the single record and confirm it is one hook-free JSON line whose
 		// only timestamp is the emission time forward stamps.
 		logger.SetLogOutput(&buf)
 		sink := newLogSink()
+		sink.forward(emittedAt, "warn", "databricks::sql::kernel", "unrelated native warning")
 		sink.forward(emittedAt, tc.level, "databricks::sql::kernel", "hello")
 		var record map[string]any
-		if err := json.Unmarshal(bytes.TrimSpace(buf.Bytes()), &record); err != nil {
+		if err := json.Unmarshal(buf.takeProbe("hello"), &record); err != nil {
 			t.Fatalf("level %q: %v", tc.level, err)
 		}
 		if record["level"] != tc.want || record["target"] != "databricks::sql::kernel" || record["message"] != "hello" {

@@ -10,10 +10,12 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"math"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -31,6 +33,11 @@ import (
 
 func batchTestIPC(test testing.TB, batches int) []byte {
 	test.Helper()
+	return batchTestChunkIPC(test, batches, 0)
+}
+
+func batchTestChunkIPC(test testing.TB, batches, chunk int) []byte {
+	test.Helper()
 	schema := arrow.NewSchema([]arrow.Field{
 		{Name: "boolean", Type: arrow.FixedWidthTypes.Boolean, Nullable: true},
 		{Name: "float", Type: arrow.PrimitiveTypes.Float32, Nullable: true},
@@ -39,7 +46,7 @@ func batchTestIPC(test testing.TB, batches int) []byte {
 	builder := array.NewRecordBuilder(memory.NewGoAllocator(), schema)
 	defer builder.Release()
 	builder.Field(0).(*array.BooleanBuilder).AppendValues([]bool{true, false, false}, []bool{true, true, false})
-	builder.Field(1).(*array.Float32Builder).AppendValues([]float32{1.25, -2.5, 0}, []bool{true, true, false})
+	builder.Field(1).(*array.Float32Builder).AppendValues([]float32{float32(chunk) + 1.25, -2.5, 0}, []bool{true, true, false})
 	builder.Field(2).(*array.Float64Builder).AppendValues([]float64{math.Inf(1), math.SmallestNonzeroFloat64, 0}, []bool{true, true, false})
 	record := builder.NewRecordBatch()
 	defer record.Release()
@@ -54,10 +61,16 @@ func batchTestIPC(test testing.TB, batches int) []byte {
 
 func openBatchTestRows(test testing.TB, payload []byte, nextChunk http.HandlerFunc, callbacks *dbsqlrows.TelemetryCallbacks) *kernelRows {
 	test.Helper()
-	return newBatchTestRows(test, payload, nextChunk, callbacks, test.Cleanup)
+	return newBatchTestRows(test, payload, nextChunk, nil, callbacks, test.Cleanup)
 }
 
-func newBatchTestRows(test testing.TB, payload []byte, nextChunk http.HandlerFunc, callbacks *dbsqlrows.TelemetryCallbacks, registerCleanup func(func())) *kernelRows {
+type batchTestCloudFetch struct {
+	chunks     [][]byte
+	downloads  atomic.Int32
+	downloaded chan struct{}
+}
+
+func newBatchTestRows(test testing.TB, payload []byte, nextChunk http.HandlerFunc, cloudFetch *batchTestCloudFetch, callbacks *dbsqlrows.TelemetryCallbacks, registerCleanup func(func())) *kernelRows {
 	test.Helper()
 	reader, err := ipc.NewReader(bytes.NewReader(payload))
 	require.NoError(test, err)
@@ -67,6 +80,9 @@ func newBatchTestRows(test testing.TB, payload []byte, nextChunk http.HandlerFun
 	}
 	require.NoError(test, reader.Err())
 	reader.Release()
+	statementClosed := make(chan struct{})
+	closeStatement := sync.OnceFunc(func() { close(statementClosed) })
+	statementCreated := false
 	server := httptest.NewTLSServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		writer.Header().Set("Content-Type", "application/json")
 		switch {
@@ -78,6 +94,21 @@ func newBatchTestRows(test testing.TB, payload []byte, nextChunk http.HandlerFun
 			if nextChunk != nil {
 				chunks = 2
 				result["next_chunk_index"] = 1
+			}
+			if cloudFetch != nil {
+				chunks = len(cloudFetch.chunks)
+				links := make([]map[string]any, chunks)
+				for chunk, body := range cloudFetch.chunks {
+					links[chunk] = map[string]any{
+						"chunk_index": chunk, "row_offset": int64(chunk) * rowCount, "row_count": rowCount,
+						"byte_count": len(body), "expiration": time.Now().Add(time.Hour).UTC().Format(time.RFC3339),
+						"external_link": fmt.Sprintf("https://%s/cloudfetch/%d", request.Host, chunk),
+					}
+					if chunk+1 < chunks {
+						links[chunk]["next_chunk_index"] = chunk + 1
+					}
+				}
+				result = map[string]any{"external_links": links}
 			}
 			_ = json.NewEncoder(writer).Encode(map[string]any{
 				"statement_id": "batch-statement", "status": map[string]any{"state": "SUCCEEDED"},
@@ -92,11 +123,40 @@ func newBatchTestRows(test testing.TB, payload []byte, nextChunk http.HandlerFun
 			})
 		case request.Method == http.MethodGet && strings.HasSuffix(request.URL.Path, "/result/chunks/1") && nextChunk != nil:
 			nextChunk(writer, request)
+		case request.Method == http.MethodGet && strings.HasPrefix(request.URL.Path, "/cloudfetch/") && cloudFetch != nil:
+			chunk, parseErr := strconv.Atoi(strings.TrimPrefix(request.URL.Path, "/cloudfetch/"))
+			if parseErr != nil || chunk < 0 || chunk >= len(cloudFetch.chunks) {
+				http.NotFound(writer, request)
+				return
+			}
+			writer.Header().Set("Content-Type", "application/vnd.apache.arrow.stream")
+			writer.Header().Set("Content-Length", strconv.Itoa(len(cloudFetch.chunks[chunk])))
+			if _, writeErr := writer.Write(cloudFetch.chunks[chunk]); writeErr == nil {
+				if flushErr := http.NewResponseController(writer).Flush(); flushErr != nil {
+					test.Errorf("flush CloudFetch chunk %d: %v", chunk, flushErr)
+					return
+				}
+				if cloudFetch.downloads.Add(1) == int32(len(cloudFetch.chunks)) {
+					close(cloudFetch.downloaded)
+				}
+			}
+		case request.Method == http.MethodDelete && strings.HasSuffix(request.URL.Path, "/statements/batch-statement"):
+			defer closeStatement()
+			_, _ = io.WriteString(writer, `{}`)
 		default:
 			_, _ = io.WriteString(writer, `{}`)
 		}
 	}))
-	registerCleanup(server.Close)
+	registerCleanup(func() {
+		defer server.Close()
+		if statementCreated {
+			select {
+			case <-statementClosed:
+			case <-time.After(5 * time.Second):
+				test.Error("CloseStatement DELETE did not arrive before server shutdown")
+			}
+		}
+	})
 	enabled := false
 	kernelBackend := New(Config{
 		Host: server.URL, HTTPPath: "/sql/1.0/warehouses/batches", Auth: Auth{Mode: AuthPAT, Token: "batch-test-token"},
@@ -107,6 +167,7 @@ func newBatchTestRows(test testing.TB, payload []byte, nextChunk http.HandlerFun
 	registerCleanup(func() { require.NoError(test, kernelBackend.CloseSession(context.Background())) })
 	operation, err := kernelBackend.Execute(context.Background(), backend.ExecRequest{Query: "SELECT boolean, float, double FROM batches"})
 	require.NoError(test, err)
+	statementCreated = true
 	registerCleanup(func() { _, closeErr := operation.Close(context.Background()); require.NoError(test, closeErr) })
 	rows, err := operation.Results(context.Background(), callbacks)
 	require.NoError(test, err)
@@ -167,6 +228,38 @@ func TestKernelRowsBufferedBatches(test *testing.T) {
 	require.Equal(test, 3, closedChunks)
 }
 
+func TestKernelRowsCloudFetchBufferedChunks(test *testing.T) {
+	const chunks = 8
+	cloudFetch := &batchTestCloudFetch{chunks: make([][]byte, chunks), downloaded: make(chan struct{})}
+	for chunk := range cloudFetch.chunks {
+		cloudFetch.chunks[chunk] = batchTestChunkIPC(test, 1, chunk)
+	}
+	rows := newBatchTestRows(test, cloudFetch.chunks[0], nil, cloudFetch, nil, test.Cleanup)
+	select {
+	case <-cloudFetch.downloaded:
+	case <-time.After(5 * time.Second):
+		test.Fatal("CloudFetch downloads did not complete")
+	}
+	time.Sleep(20 * time.Millisecond)
+	blockingFetches, _ := countBlockingFetches(rows)
+	values := make([]driver.Value, 3)
+	for chunk := 0; chunk < chunks; chunk++ {
+		want := [][]driver.Value{
+			{true, float32(chunk) + 1.25, math.Inf(1)},
+			{false, float32(-2.5), math.SmallestNonzeroFloat64},
+			{nil, nil, nil},
+		}
+		for _, expected := range want {
+			require.NoError(test, rows.Next(values))
+			require.Equal(test, expected, values)
+		}
+	}
+	require.ErrorIs(test, rows.Next(values), io.EOF)
+	require.EqualValues(test, chunks, cloudFetch.downloads.Load())
+	test.Logf("CloudFetch: %d chunks, %d rows, %d blocking fetches", chunks, chunks*3, blockingFetches.Load())
+	require.LessOrEqual(test, blockingFetches.Load(), int32(1), "downloaded CloudFetch chunks must use try_next_batch")
+}
+
 func TestKernelRowsPendingBatch(test *testing.T) {
 	for _, scenario := range []struct {
 		name   string
@@ -203,7 +296,7 @@ func TestKernelRowsPendingBatch(test *testing.T) {
 					return
 				}
 				_ = json.NewEncoder(writer).Encode(map[string]any{"chunk_index": 1, "row_offset": 3, "row_count": 3, "attachment": base64.StdEncoding.EncodeToString(payload)})
-			}, nil, registerCleanup)
+			}, nil, nil, registerCleanup)
 			blockingFetches, blocking := countBlockingFetches(rows)
 			for row := 0; row < 3; row++ {
 				require.NoError(test, rows.Next(make([]driver.Value, 3)))
@@ -326,7 +419,7 @@ func TestKernelRowsCloseDuringFallback(test *testing.T) {
 			return
 		}
 		_ = json.NewEncoder(writer).Encode(map[string]any{"chunk_index": 1, "row_offset": 3, "row_count": 3, "attachment": base64.StdEncoding.EncodeToString(payload)})
-	}, nil, registerCleanup)
+	}, nil, nil, registerCleanup)
 	blockingFetches, blocking := countBlockingFetches(rows)
 	database := sql.OpenDB(batchTestConnection{rows: rows})
 	registerCleanup(func() { require.NoError(test, database.Close()) })
@@ -411,7 +504,7 @@ func BenchmarkKernelRowsBuffered(benchmark *testing.B) {
 	benchmark.ResetTimer()
 	for iteration := 0; iteration < benchmark.N; iteration++ {
 		benchmark.StopTimer()
-		rows := newBatchTestRows(benchmark, payload, nil, nil, func(closeResource func()) {
+		rows := newBatchTestRows(benchmark, payload, nil, nil, nil, func(closeResource func()) {
 			cleanups = append(cleanups, closeResource)
 		})
 		benchmark.StartTimer()
