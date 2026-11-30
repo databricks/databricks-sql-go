@@ -200,6 +200,10 @@ func (ars *arrowRowScanner) ScanRow(
 	destination []driver.Value,
 	rowNumber int64) dbsqlerr.DBError {
 
+	if ars != nil && ars.closed {
+		return dbsqlerrint.NewDriverError(ars.ctx, errArrowRowsScannerClosed, nil)
+	}
+
 	// load the Arrow batch for the specified row, if necessary
 	err := ars.loadBatchFor(rowNumber)
 	if err != nil {
@@ -248,10 +252,6 @@ func (ars *arrowRowScanner) loadBatchFor(rowNumber int64) dbsqlerr.DBError {
 	if ars == nil {
 		return dbsqlerrint.NewDriverError(context.Background(), errArrowRowsNoArrowBatches, nil)
 	}
-	if ars.closed {
-		return dbsqlerrint.NewDriverError(ars.ctx, errArrowRowsScannerClosed, nil)
-	}
-
 	if ars.batchIterator == nil {
 		return dbsqlerrint.NewDriverError(ars.ctx, errArrowRowsNoArrowBatches, nil)
 	}
