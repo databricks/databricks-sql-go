@@ -40,7 +40,7 @@ func (rv *rowValues) bindReaders(columns []colInfo, cfg config.ArrowConfig, arra
 		if topLevelValidity && values != nil && values.Data().NullN() != 0 {
 			bitmap = values.NullBitmapBytes()
 		}
-		// Only concrete scalar holders use the top-level bitmap; other holders own
+		// Only known holders use the top-level bitmap; other holders own
 		// their NULL semantics. NullN may infer unknown counts only with a bitmap.
 		switch {
 		case !topLevelValidity || values == nil || values.Data().NullN() != 0 && len(bitmap) == 0:
@@ -94,6 +94,10 @@ func scalarColumnReader(holder columnValues) (columnReader, bool) {
 	case *columnValuesTyped[*array.Binary, []byte]:
 		values := column.holder
 		return func(row int) (any, error) { return values.Value(row), nil }, true
+	case *listValueContainer, *mapValueContainer, *structValueContainer,
+		*dateValueContainer, *timeValueContainer, *timestampValueContainer,
+		*timestampStringValueContainer, *decimal128Container:
+		return holder.Value, true
 	default:
 		return holder.Value, false
 	}
