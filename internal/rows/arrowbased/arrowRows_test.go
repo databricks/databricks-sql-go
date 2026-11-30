@@ -452,7 +452,7 @@ func TestArrowRowScanner(t *testing.T) {
 		ars := d.(*arrowRowScanner)
 		var releaseCount int
 		fc := &fakeColumnValues{fnRelease: func() { releaseCount++ }}
-		ars.rowValues = NewRowValues(rowscanner.NewDelimiter(0, 1), []columnValues{fc, fc, fc})
+		ars.rowValues = newRowValues(rowscanner.NewDelimiter(0, 1), []columnValues{fc, fc, fc})
 		d.Close()
 		assert.Equal(t, 3, releaseCount)
 	})
@@ -510,7 +510,7 @@ func TestArrowRowScanner(t *testing.T) {
 			for i := range ars.arrowSchema.Fields() {
 				columnValueHolders[i] = &fakeColumnValues{}
 			}
-			ars.rowValues = NewRowValues(rowscanner.NewDelimiter(0, 0), make([]columnValues, len(ars.arrowSchema.Fields())))
+			ars.rowValues = newRowValues(rowscanner.NewDelimiter(0, 0), columnValueHolders)
 			return nil
 		}}
 
@@ -880,7 +880,7 @@ func TestArrowRowScanner(t *testing.T) {
 				for i := range ars.arrowSchema.Fields() {
 					columnValueHolders[i] = &fakeColumnValues{}
 				}
-				ars.rowValues = NewRowValues(rowscanner.NewDelimiter(0, 0), columnValueHolders)
+				ars.rowValues = newRowValues(rowscanner.NewDelimiter(0, 0), columnValueHolders)
 				return nil
 			}}
 
@@ -2195,7 +2195,7 @@ func TestScanRowNativeDecimal(t *testing.T) {
 		// Install a real decimal128Container holding the high-precision value.
 		ars.valueContainerMaker = &fakeValueContainerMaker{fnMakeColumnValuesContainers: func(ars *arrowRowScanner, _ rowscanner.Delimiter) dbsqlerr.DBError {
 			c := newDecimal128Container(t, precision, scale, []string{highPrecision})
-			ars.rowValues = NewRowValues(rowscanner.NewDelimiter(0, 1), []columnValues{c})
+			ars.rowValues = newRowValues(rowscanner.NewDelimiter(0, 1), []columnValues{c})
 			return nil
 		}}
 

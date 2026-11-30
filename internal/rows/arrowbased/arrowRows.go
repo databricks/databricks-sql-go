@@ -77,6 +77,7 @@ type arrowRowScanner struct {
 	ctx context.Context
 
 	batchIterator BatchIterator
+	closed        bool
 }
 
 // Make sure arrowRowScanner fulfills the RowScanner interface
@@ -156,9 +157,9 @@ func NewArrowRowScanner(resultSetMetadata *cli_service.TGetResultSetMetadataResp
 
 // Close is called when the Rows instance is closed.
 func (ars *arrowRowScanner) Close() {
+	ars.closed = true
 	if ars.rowValues != nil {
 		ars.rowValues.Close()
-		ars.rowValues.SetDelimiter(rowscanner.NewDelimiter(0, 0))
 	}
 
 	if ars.batchIterator != nil {
@@ -198,10 +199,17 @@ func (ars *arrowRowScanner) ScanRow(
 	destination []driver.Value,
 	rowNumber int64) dbsqlerr.DBError {
 
-	// load the error batch for the specified row, if necessary
+	if ars != nil && ars.closed {
+		return dbsqlerrint.NewDriverError(ars.ctx, "row scanner closed", nil)
+	}
+
+	// load the Arrow batch for the specified row, if necessary
 	err := ars.loadBatchFor(rowNumber)
 	if err != nil {
 		return err
+	}
+	if len(ars.rowValues.readers) != len(ars.rowValues.columnValueHolders) || len(destination) != len(ars.rowValues.columnValueHolders) {
+		return dbsqlerrint.NewDriverError(ars.ctx, "row scanner column readers and holders do not match destination", nil)
 	}
 
 	// if no location is provided default to UTC
@@ -215,19 +223,16 @@ func (ars *arrowRowScanner) ScanRow(
 		// clear the destination
 		destination[i] = nil
 
-		// if there is a corresponding column and the value for the specified row
-		// is not null we put the value in the destination
-		if i < len(ars.rowValues.readers) {
-			var err1 error
-			destination[i], err1 = ars.rowValues.readers[i](rowIndex)
-			if err1 != nil {
-				col := ars.colInfo[i]
-				if err1 == errNativeInterval {
-					ars.Error().Msg(errArrowRowsUnsupportedNativeType(col.dbType.String()))
-					return dbsqlerrint.NewDriverError(ars.ctx, errArrowRowsUnsupportedNativeType(col.dbType.String()), nil)
-				}
-				err = dbsqlerrint.NewDriverError(ars.ctx, errArrowRowsColumnValue(col.name), err1)
+		// Bound readers handle both NULLs and column-specific conversions.
+		var err1 error
+		destination[i], err1 = ars.rowValues.readers[i](rowIndex)
+		if err1 != nil {
+			col := ars.colInfo[i]
+			if errors.Is(err1, errNativeInterval) {
+				ars.Error().Msg(errArrowRowsUnsupportedNativeType(col.dbType.String()))
+				return dbsqlerrint.NewDriverError(ars.ctx, errArrowRowsUnsupportedNativeType(col.dbType.String()), nil)
 			}
+			err = dbsqlerrint.NewDriverError(ars.ctx, errArrowRowsColumnValue(col.name), err1)
 		}
 	}
 
@@ -292,26 +297,9 @@ func (ars *arrowRowScanner) loadBatchFor(rowNumber int64) dbsqlerr.DBError {
 		}
 	}
 
-	// for each column we want to create an arrow array specific to the data type
-	for i, col := range sar.Columns() {
-		func() {
-			col.Retain()
-			defer col.Release()
-
-			colData := col.Data()
-			colData.Retain()
-			defer colData.Release()
-
-			err := ars.rowValues.SetColumnValues(i, colData)
-			if err != nil {
-				ars.Error().Msg(err.Error())
-			}
-		}()
+	if err := ars.rowValues.setRecord(sar, ars.colInfo, ars.ArrowConfig); err != nil {
+		return dbsqlerrint.NewDriverError(ars.ctx, errArrowRowsMakeColumnValueContainers, err)
 	}
-
-	// Update the delimiter in rowValues to reflect the currently loaded set of rows
-	ars.rowValues.SetDelimiter(rowscanner.NewDelimiter(sar.Start(), sar.Count()))
-	ars.rowValues.bindReaders(ars.colInfo, ars.ArrowConfig, sar.Columns())
 	return nil
 }
 
@@ -602,7 +590,7 @@ func (vcm *arrowValueContainerMaker) makeColumnValuesContainers(ars *arrowRowSca
 			columnValueHolders[i] = holder
 		}
 
-		ars.rowValues = NewRowValues(d, columnValueHolders)
+		ars.rowValues = newRowValues(d, columnValueHolders)
 	}
 
 	return nil

@@ -6,6 +6,7 @@ import (
 	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/apache/arrow-go/v18/arrow/array"
 	"github.com/databricks/databricks-sql-go/v2/internal/arrowscan"
+	"github.com/databricks/databricks-sql-go/v2/internal/config"
 	"github.com/databricks/databricks-sql-go/v2/internal/decimalfmt"
 	"github.com/databricks/databricks-sql-go/v2/internal/jsonfmt"
 	"github.com/databricks/databricks-sql-go/v2/internal/rows/rowscanner"
@@ -13,7 +14,7 @@ import (
 	"github.com/pkg/errors"
 )
 
-func NewRowValues(d rowscanner.Delimiter, holders []columnValues) *rowValues {
+func newRowValues(d rowscanner.Delimiter, holders []columnValues) *rowValues {
 	return &rowValues{Delimiter: d, columnValueHolders: holders}
 }
 
@@ -25,6 +26,7 @@ type rowValues struct {
 
 func (rv *rowValues) Close() {
 	rv.readers = nil
+	rv.Delimiter = rowscanner.NewDelimiter(0, 0)
 	// release any retained arrow arrays
 	for i := range rv.columnValueHolders {
 		if rv.columnValueHolders[i] != nil {
@@ -42,7 +44,18 @@ func (rv *rowValues) SetColumnValues(columnIndex int, values arrow.ArrayData) er
 	return err
 }
 
-func (rv *rowValues) SetDelimiter(d rowscanner.Delimiter) { rv.Delimiter = d }
+func (rv *rowValues) setRecord(record SparkArrowRecord, columns []colInfo, cfg config.ArrowConfig) error {
+	rv.Delimiter = rowscanner.NewDelimiter(0, 0)
+	for column, values := range record.Columns() {
+		if err := rv.SetColumnValues(column, values.Data()); err != nil {
+			rv.readers = nil
+			return err
+		}
+	}
+	rv.bindReaders(columns, cfg, record.Columns())
+	rv.Delimiter = rowscanner.NewDelimiter(record.Start(), record.Count())
+	return nil
+}
 
 type valueContainerMaker interface {
 	makeColumnValuesContainers(ars *arrowRowScanner, d rowscanner.Delimiter) error

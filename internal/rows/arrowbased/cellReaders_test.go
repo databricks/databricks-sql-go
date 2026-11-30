@@ -1,6 +1,7 @@
 package arrowbased
 
 import (
+	"bytes"
 	"context"
 	"database/sql/driver"
 	"fmt"
@@ -93,10 +94,9 @@ func TestBoundColumnReaders(t *testing.T) {
 				defer values.Release()
 				scanner := readerTestScanner([]arrow.Field{{Name: test.name, Type: test.dataType, Nullable: true}}, []cli_service.TTypeId{test.dbType}, config.ArrowConfig{UseArrowNativeDecimal: true}, time.UTC, []arrow.Array{values})
 				defer scanner.Close()
-				destination := []driver.Value{"stale", "extra"}
+				destination := []driver.Value{"stale"}
 				for row := int64(0); row < 3; row++ {
 					require.NoError(t, scanner.ScanRow(destination, 41+row))
-					require.Nil(t, destination[1])
 					if values.IsNull(int(row)) {
 						require.Nil(t, destination[0])
 					} else {
@@ -364,12 +364,85 @@ func TestBoundScanRowAfterCloseFails(t *testing.T) {
 	builder := array.NewInt32Builder(memory.DefaultAllocator)
 	defer builder.Release()
 	builder.Append(1234567)
-	builder.Append(7654321)
+	builder.AppendNull()
 	values := builder.NewArray()
 	defer values.Release()
 	scanner := readerTestScanner([]arrow.Field{{Name: "number", Type: arrow.PrimitiveTypes.Int32}}, []cli_service.TTypeId{cli_service.TTypeId_INT_TYPE}, config.ArrowConfig{}, time.UTC, []arrow.Array{values})
 	destination := make([]driver.Value, 1)
 	require.NoError(t, scanner.ScanRow(destination, 41))
 	scanner.Close()
-	require.Error(t, scanner.ScanRow(destination, 42))
+	var output bytes.Buffer
+	scanner.DBSQLLogger = &dbsqllog.DBSQLLogger{Logger: dbsqllog.Logger.Output(&output)}
+	for _, row := range []int64{41, 42} {
+		require.EqualError(t, scanner.ScanRow(destination, row), "databricks: driver error: row scanner closed")
+		require.Equal(t, int32(1234567), destination[0])
+	}
+	require.Empty(t, output.String())
+	require.Zero(t, scanner.rowValues.Count())
+	require.False(t, scanner.rowValues.Contains(41))
+}
+
+func TestBoundScanRowRequiresHoldersAndReaders(t *testing.T) {
+	for _, state := range []string{"no-holder", "nil-holder", "not-bound"} {
+		t.Run(state, func(t *testing.T) {
+			builder := array.NewInt32Builder(memory.DefaultAllocator)
+			defer builder.Release()
+			builder.Append(1234567)
+			values := builder.NewArray()
+			defer values.Release()
+			scanner := readerTestScanner([]arrow.Field{{Name: "number", Type: arrow.PrimitiveTypes.Int32}}, []cli_service.TTypeId{cli_service.TTypeId_INT_TYPE}, config.ArrowConfig{}, time.UTC, []arrow.Array{values})
+			defer scanner.Close()
+			destination := []driver.Value{"stale"}
+			require.NoError(t, scanner.ScanRow(destination, 41))
+			holders := scanner.rowValues.columnValueHolders
+			defer func() { scanner.rowValues.columnValueHolders = holders }()
+			switch state {
+			case "no-holder":
+				scanner.rowValues.columnValueHolders = nil
+				scanner.rowValues.readers = nil
+			case "nil-holder":
+				scanner.rowValues.columnValueHolders = []columnValues{nil}
+				scanner.rowValues.bindReaders(scanner.colInfo, scanner.ArrowConfig, []arrow.Array{values})
+			case "not-bound":
+				scanner.rowValues.readers = nil
+			}
+			require.NotPanics(t, func() {
+				require.ErrorContains(t, scanner.ScanRow(destination, 41), "row scanner column readers and holders do not match destination")
+			})
+			require.Equal(t, int32(1234567), destination[0])
+		})
+	}
+}
+
+func TestBoundUnknownHolderOwnsNullSemantics(t *testing.T) {
+	builder := array.NewInt32Builder(memory.DefaultAllocator)
+	defer builder.Release()
+	builder.Append(1234567)
+	builder.AppendNull()
+	values := builder.NewArray()
+	defer values.Release()
+	holder := &fakeColumnValues{
+		fnIsNull: func(row int) bool { return row == 0 },
+		fnValue:  func(int) any { return int32(7654321) },
+	}
+	containers := newRowValues(rowscanner.NewDelimiter(41, 2), []columnValues{holder})
+	defer containers.Close()
+	containers.bindReaders([]colInfo{{dbType: cli_service.TTypeId_INT_TYPE}}, config.ArrowConfig{}, []arrow.Array{values})
+	for row, expected := range []any{nil, int32(7654321)} {
+		actual, err := containers.readers[0](row)
+		require.NoError(t, err)
+		require.Equal(t, expected, actual)
+	}
+}
+
+func TestBoundWrappedNativeIntervalError(t *testing.T) {
+	scanner := &arrowRowScanner{
+		rowValues:     newRowValues(rowscanner.NewDelimiter(0, 1), []columnValues{&fakeColumnValues{}}),
+		batchIterator: &fakeBatchIterator{}, DBSQLLogger: dbsqllog.Logger,
+		colInfo: []colInfo{{dbType: cli_service.TTypeId_INTERVAL_YEAR_MONTH_TYPE}},
+	}
+	scanner.rowValues.readers = []columnReader{func(int) (any, error) {
+		return nil, fmt.Errorf("wrapped: %w", errNativeInterval)
+	}}
+	require.EqualError(t, scanner.ScanRow(make([]driver.Value, 1), 0), "databricks: driver error: "+errArrowRowsUnsupportedNativeType(cli_service.TTypeId_INTERVAL_YEAR_MONTH_TYPE.String()))
 }
