@@ -447,14 +447,22 @@ func TestRowValuesSetRecordRequiresReaders(t *testing.T) {
 }
 
 func TestBoundScanRowSetRecordFailureIsSticky(t *testing.T) {
-	builder := array.NewInt32Builder(memory.DefaultAllocator)
+	pool := memory.NewCheckedAllocator(memory.DefaultAllocator)
+	defer pool.AssertSize(t, 0)
+	builder := array.NewInt32Builder(pool)
 	defer builder.Release()
 	builder.Append(7)
 	builder.AppendNull()
 	values := builder.NewArray()
 	defer values.Release()
-	scanner := readerTestScanner([]arrow.Field{{Name: "number", Type: arrow.PrimitiveTypes.Int32, Nullable: true}}, []cli_service.TTypeId{cli_service.TTypeId_INT_TYPE}, config.ArrowConfig{}, time.UTC, []arrow.Array{values}, []arrow.Array{values})
+	scanner := readerTestScanner([]arrow.Field{{Name: "number", Type: arrow.PrimitiveTypes.Int32, Nullable: true}}, []cli_service.TTypeId{cli_service.TTypeId_INT_TYPE}, config.ArrowConfig{}, time.UTC, []arrow.Array{values})
 	defer scanner.Close()
+	batch := scanner.batchIterator.(*fakeBatchIterator).batches[0].(*sparkArrowBatch)
+	batch.arrowRecords = append(batch.arrowRecords, &sparkArrowRecord{
+		Delimiter: rowscanner.NewDelimiter(43, 2), RecordBatch: array.NewRecordBatch(scanner.arrowSchema, []arrow.Array{values}, 2),
+	})
+	batch.Delimiter = rowscanner.NewDelimiter(41, 4)
+	scanner.Delimiter = batch.Delimiter
 	setError := fmt.Errorf("set failed")
 	setCalls := 0
 	scanner.rowValues = newRowValues(rowscanner.NewDelimiter(39, 2), []columnValues{&fakeColumnValues{
