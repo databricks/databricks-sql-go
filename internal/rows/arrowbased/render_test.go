@@ -34,10 +34,10 @@ func TestComplexRenderingGolden(t *testing.T) {
 		{"string", arrow.BinaryTypes.String, `["a\"\\\n\t",null,"<>&\u2028日本語"]`, []string{`"a\"\\\n\t"`, "null", `"\u003c\u003e\u0026\u2028日本語"`}},
 		{"binary", arrow.BinaryTypes.Binary, `["YWJj",null,""]`, []string{`"YWJj"`, "null", `""`}},
 		{"decimal", &arrow.Decimal128Type{Precision: 38, Scale: 2}, `["123456789012345678901234567890.12",null,"-0.01"]`, []string{"123456789012345678901234567890.12", "null", "-0.01"}},
-		{"date", arrow.FixedWidthTypes.Date32, `["2026-11-26",null,"1969-12-31"]`, []string{`"2026-11-26 00:00:00 +0000 UTC"`, "null", `"1969-12-31 00:00:00 +0000 UTC"`}},
+		{"date", arrow.FixedWidthTypes.Date32, `["2026-11-26",null,"1969-12-31"]`, []string{`"2026-11-26"`, "null", `"1969-12-31"`}},
 		{"time", arrow.FixedWidthTypes.Time64ns, `["12:34:56.123456789",null,"00:00:00"]`, []string{`"12:34:56.123456789"`, "null", `"00:00:00"`}},
 		{"timestamp", &arrow.TimestampType{Unit: arrow.Microsecond, TimeZone: "UTC"}, `[0,null,1234567]`, []string{`"1970-01-01 00:00:00 +0000 UTC"`, "null", `"1970-01-01 00:00:01.234567 +0000 UTC"`}},
-		{"timestamp_ntz", &arrow.TimestampType{Unit: arrow.Microsecond}, `[0,null,-1]`, []string{`"1970-01-01 00:00:00 +0000 UTC"`, "null", `"1969-12-31 23:59:59.999999 +0000 UTC"`}},
+		{"timestamp_ntz", &arrow.TimestampType{Unit: arrow.Microsecond}, `[0,null,-1]`, []string{`"1970-01-01 00:00:00"`, "null", `"1969-12-31 23:59:59.999999"`}},
 	}
 	for _, test := range cases {
 		t.Run(test.name, func(t *testing.T) {

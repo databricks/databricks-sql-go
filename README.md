@@ -420,6 +420,7 @@ Column metadata reports `TIME` and `time.Time` with no length, even for empty or
 NULL-only results. Nested TIME values in ARRAY / MAP / STRUCT JSON use clock-only
 strings with trailing fractional zeros omitted, such as `"09:15:00.5"` rather than
 `"09:15:00.500000"`; their text can differ from server-rendered TIME(p) values.
+Nested DATE uses the unshifted Arrow calendar date (`"2006-01-02"`), and nested TIMESTAMP_NTZ uses `"2006-01-02 15:04:05.999999999"`, both without a time zone; top-level values remain `time.Time`.
 On Thrift, TIME column metadata requires a server-supplied Arrow schema;
 without it, the legacy Thrift column metadata is retained.
 On SEA, UTF-8 fields tagged TIME describe empty manifest schemas; non-empty TIME

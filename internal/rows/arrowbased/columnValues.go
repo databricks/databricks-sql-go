@@ -9,6 +9,7 @@ import (
 	"github.com/databricks/databricks-sql-go/v2/internal/decimalfmt"
 	"github.com/databricks/databricks-sql-go/v2/internal/jsonfmt"
 	"github.com/databricks/databricks-sql-go/v2/internal/rows/rowscanner"
+	"github.com/databricks/databricks-sql-go/v2/internal/temporalfmt"
 	dbsqllog "github.com/databricks/databricks-sql-go/v2/logger"
 	"github.com/pkg/errors"
 )
@@ -235,11 +236,18 @@ func appendColumnValue(dst []byte, holder columnValues, complex bool, row int) (
 	if complex {
 		return holder.(complexValueAppender).appendValue(dst, row)
 	}
+	if date, ok := holder.(*dateValueContainer); ok {
+		return appendDate(dst, date, row), nil
+	}
 	value, err := holder.Value(row)
 	if err != nil {
 		return nil, err
 	}
 	return marshalScalar(dst, holder, row, value)
+}
+
+func appendDate(dst []byte, date *dateValueContainer, row int) []byte {
+	return temporalfmt.AppendDate(dst, date.dateArray.Value(row).ToTime())
 }
 
 func (lvc *listValueContainer) Value(i int) (any, error) {
@@ -326,6 +334,8 @@ func (mvc *mapValueContainer) appendValue(dst []byte, row int) ([]byte, error) {
 			if dst, err = jsonfmt.Append(dst[:mark], string(dst[mark:])); err != nil {
 				return nil, err
 			}
+		} else if date, ok := mvc.keys.(*dateValueContainer); ok {
+			dst = appendDate(dst, date, int(index))
 		} else {
 			var value any
 			if value, err = mvc.keys.Value(int(index)); err != nil {
@@ -620,8 +630,8 @@ func (tvc *decimal128Container) SetValueArray(colData arrow.ArrayData) error {
 }
 
 // marshalScalar appends a non-complex nested value (a struct field, list
-// element, or map value/key) to dst as its JSON fragment. TIME uses clock-only
-// text; other temporal values use time.Time.String(). When the holder is a
+// element, or map value/key) to dst as its JSON fragment. TIME and NTZ use
+// zone-free text; other temporal values use time.Time.String(). When the holder is a
 // native decimal128, it emits the exact scale-applied decimal string as a JSON
 // number literal rather than marshaling the lossy float64 returned by
 // holder.Value — otherwise a DECIMAL(5,2) 19.99 would render as
@@ -634,6 +644,9 @@ func marshalScalar(dst []byte, holder columnValues, i int, val any) ([]byte, err
 	if t, ok := val.(time.Time); ok {
 		if _, clock := holder.(*timeValueContainer); clock {
 			return jsonfmt.Append(dst, t.Format("15:04:05.999999999"))
+		}
+		if timestamp, ok := holder.(*timestampValueContainer); ok && timestamp.wallClock {
+			return temporalfmt.AppendNTZ(dst, t), nil
 		}
 		dst = append(dst, '"')
 		dst = append(dst, t.String()...)

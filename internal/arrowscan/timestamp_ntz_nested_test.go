@@ -25,7 +25,7 @@ func TestScanCellNestedKernelNTZKeepsWallClock(t *testing.T) {
 	ntzField := arrow.Field{Name: "n", Type: tsUTC, Nullable: true, Metadata: ntzMeta}
 	zonedField := arrow.Field{Name: "z", Type: tsUTC, Nullable: true}
 
-	const ntzStr = `"2024-06-15 09:15:00.123456 +0000 UTC"`
+	const ntzStr = `"2024-06-15 09:15:00.123456"`
 	const zonedStr = `"2024-06-15 05:15:00.123456 -0400 EDT"`
 
 	t.Run("struct", func(t *testing.T) {
