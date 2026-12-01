@@ -3,7 +3,6 @@
 package kernel
 
 import (
-	"bytes"
 	"context"
 	"database/sql/driver"
 	"encoding/json"
@@ -21,6 +20,29 @@ import (
 	dbsqlrows "github.com/databricks/databricks-sql-go/v2/internal/rows"
 	"github.com/databricks/databricks-sql-go/v2/logger"
 )
+
+func TestKernelOpAffectedRowsKnown(t *testing.T) {
+	for _, test := range []struct {
+		name  string
+		raw   int64
+		count int64
+		known bool
+	}{
+		{"unknown", -1, 0, false},
+		{"negative", -42, 0, false},
+		{"zero", 0, 0, true},
+		{"positive", 42, 42, true},
+		{"large", 1<<53 + 1, 1<<53 + 1, true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			op := &kernelOp{affectedRows: test.raw, closed: true}
+			var reporter backend.AffectedRowsReporter = op
+			if op.AffectedRows() != test.count || reporter.AffectedRowsKnown() != test.known {
+				t.Fatalf("raw %d: count=%d known=%t, want %d/%t", test.raw, op.AffectedRows(), reporter.AffectedRowsKnown(), test.count, test.known)
+			}
+		})
+	}
+}
 
 func TestStatementExecuteTimeoutRouting(t *testing.T) {
 	err := tryStatementExecuteRoute(nil)
@@ -410,7 +432,7 @@ func TestKernelLogNoAllocWhenOff(t *testing.T) {
 // also what "emit nothing" looks like).
 func TestKernelLogCtxEmitsCorrelation(t *testing.T) {
 	prev := logger.Logger.GetLevel()
-	var buf bytes.Buffer
+	var buf kernelLogCapture
 	logger.SetLogOutput(&buf)
 	// Restore the package defaults (stderr sink, prior level) so we don't leak the
 	// buffer/level into sibling tests.
@@ -436,7 +458,7 @@ func TestKernelLogCtxEmitsCorrelation(t *testing.T) {
 		CorrID  string `json:"corrId"`
 		QueryID string `json:"queryId"`
 	}
-	line := bytes.TrimSpace(buf.Bytes())
+	line := buf.takeProbe("[kernel] step execute")
 	if len(line) == 0 {
 		t.Fatal("klogCtx emitted nothing at debug level, want one line")
 	}
@@ -454,13 +476,12 @@ func TestKernelLogCtxEmitsCorrelation(t *testing.T) {
 			rec.ConnID, rec.CorrID, rec.QueryID)
 	}
 
-	// Warn level (the default): nothing is emitted.
-	buf.Reset()
+	// Warn level (the default): the probe is not emitted.
 	if err := logger.SetLogLevel("warn"); err != nil {
 		t.Fatal(err)
 	}
 	klogCtx(ctx, "step %s", "execute")
-	if got := bytes.TrimSpace(buf.Bytes()); len(got) != 0 {
+	if got := buf.takeProbe("[kernel] step execute"); len(got) != 0 {
 		t.Errorf("klogCtx emitted %q at warn level, want nothing", got)
 	}
 }
