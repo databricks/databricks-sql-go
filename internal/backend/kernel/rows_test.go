@@ -72,8 +72,9 @@ type batchTestCloudFetch struct {
 }
 
 type batchTestConnections struct {
-	mu     sync.Mutex
-	states map[net.Conn]http.ConnState
+	mu       sync.Mutex
+	states   map[net.Conn]http.ConnState
+	accepted uint64
 }
 
 func (connections *batchTestConnections) update(connection net.Conn, state http.ConnState) {
@@ -82,6 +83,9 @@ func (connections *batchTestConnections) update(connection net.Conn, state http.
 	if connections.states == nil {
 		connections.states = make(map[net.Conn]http.ConnState)
 	}
+	if state == http.StateNew {
+		connections.accepted++
+	}
 	if state == http.StateClosed || state == http.StateHijacked {
 		delete(connections.states, connection)
 	} else {
@@ -89,36 +93,15 @@ func (connections *batchTestConnections) update(connection net.Conn, state http.
 	}
 }
 
-func (connections *batchTestConnections) idle() bool {
+func (connections *batchTestConnections) idle() (bool, uint64) {
 	connections.mu.Lock()
 	defer connections.mu.Unlock()
 	for _, state := range connections.states {
 		if state == http.StateNew || state == http.StateActive {
-			return false
+			return false, connections.accepted
 		}
 	}
-	return true
-}
-
-func TestKernelRowsConnectionStates(test *testing.T) {
-	connection, peer := net.Pipe()
-	test.Cleanup(func() {
-		require.NoError(test, connection.Close())
-		require.NoError(test, peer.Close())
-	})
-	var connections batchTestConnections
-	require.True(test, connections.idle())
-	for _, state := range []http.ConnState{http.StateNew, http.StateActive, http.StateIdle, http.StateClosed, http.StateHijacked} {
-		connections.update(connection, state)
-		require.Equal(test, state != http.StateNew && state != http.StateActive, connections.idle(), state.String())
-	}
-	connections.update(connection, http.StateIdle)
-	connections.update(peer, http.StateNew)
-	require.False(test, connections.idle())
-	connections.update(peer, http.StateActive)
-	require.False(test, connections.idle())
-	connections.update(peer, http.StateClosed)
-	require.True(test, connections.idle())
+	return true, connections.accepted
 }
 
 func newBatchTestRows(test testing.TB, payload []byte, nextChunk http.HandlerFunc, cloudFetch *batchTestCloudFetch, callbacks *dbsqlrows.TelemetryCallbacks, registerCleanup func(func())) *kernelRows {
@@ -211,11 +194,23 @@ func newBatchTestRows(test testing.TB, payload []byte, nextChunk http.HandlerFun
 			}
 		}
 		deadline := time.Now().Add(2 * time.Second)
-		for !connections.idle() {
-			if time.Now().After(deadline) {
-				test.Error("TLS server still has new or active connections at shutdown")
+		var quietSince time.Time
+		var seenAccepted uint64
+		for {
+			idle, accepted := connections.idle()
+			now := time.Now()
+			if !now.Before(deadline) {
+				test.Error("TLS server connections did not become idle and quiet before shutdown")
 				break
 			}
+			if !idle {
+				quietSince = time.Time{}
+			} else if quietSince.IsZero() || accepted != seenAccepted {
+				quietSince = now
+			} else if now.Sub(quietSince) >= 20*time.Millisecond {
+				break
+			}
+			seenAccepted = accepted
 			time.Sleep(time.Millisecond)
 		}
 	})
