@@ -64,7 +64,7 @@ type arrowRowScanner struct {
 	currentBatch SparkArrowBatch
 
 	// Currently loaded field values for a set of rows
-	rowValues RowValues
+	rowValues *rowValues
 
 	// function to convert arrow timestamp when using native arrow format
 	toTimestampFn timeStampFn
@@ -77,6 +77,8 @@ type arrowRowScanner struct {
 	ctx context.Context
 
 	batchIterator BatchIterator
+	closed        bool
+	scanError     dbsqlerr.DBError
 }
 
 // Make sure arrowRowScanner fulfills the RowScanner interface
@@ -156,6 +158,7 @@ func NewArrowRowScanner(resultSetMetadata *cli_service.TGetResultSetMetadataResp
 
 // Close is called when the Rows instance is closed.
 func (ars *arrowRowScanner) Close() {
+	ars.closed = true
 	if ars.rowValues != nil {
 		ars.rowValues.Close()
 	}
@@ -197,57 +200,41 @@ func (ars *arrowRowScanner) ScanRow(
 	destination []driver.Value,
 	rowNumber int64) dbsqlerr.DBError {
 
-	// load the error batch for the specified row, if necessary
+	if ars != nil && ars.closed {
+		return dbsqlerrint.NewDriverError(ars.ctx, errArrowRowsScannerClosed, nil)
+	}
+
+	// load the Arrow batch for the specified row, if necessary
 	err := ars.loadBatchFor(rowNumber)
 	if err != nil {
 		return err
 	}
+	if len(destination) != len(ars.rowValues.readers) {
+		return dbsqlerrint.NewDriverError(ars.ctx, errArrowRowsReaderMismatch, nil)
+	}
+	readers := ars.rowValues.readers[:len(destination)]
 
 	// if no location is provided default to UTC
 	if ars.location == nil {
 		ars.location = time.UTC
 	}
+	rowIndex := int(rowNumber - ars.rowValues.Start())
 
 	// loop over the destination slice filling in values
 	for i := range destination {
 		// clear the destination
 		destination[i] = nil
 
-		// if there is a corresponding column and the value for the specified row
-		// is not null we put the value in the destination
-		if !ars.rowValues.IsNull(i, rowNumber) {
-
+		// Bound readers handle both NULLs and column-specific conversions.
+		var err1 error
+		destination[i], err1 = readers[i](rowIndex)
+		if err1 != nil {
 			col := ars.colInfo[i]
-			dbType := col.dbType
-
-			if isIntervalType(dbType) && ars.UseArrowNativeIntervalTypes {
-				//	not yet fully supported
-				ars.Error().Msg(errArrowRowsUnsupportedNativeType(dbType.String()))
-				return dbsqlerrint.NewDriverError(ars.ctx, errArrowRowsUnsupportedNativeType(dbType.String()), nil)
+			if errors.Is(err1, errNativeInterval) {
+				ars.Error().Msg(errArrowRowsUnsupportedNativeType(col.dbType.String()))
+				return dbsqlerrint.NewDriverError(ars.ctx, errArrowRowsUnsupportedNativeType(col.dbType.String()), nil)
 			}
-
-			// A top-level native-arrow DECIMAL column is returned as a lossless,
-			// scale-applied string so precision beyond float64 is preserved.
-			// Gated on the requested config (not merely the holder type) so that
-			// disabling native decimal keeps the prior float64 behavior even if
-			// the server-provided arrow schema carries a decimal128. Decimals
-			// nested in complex types take a different path: the complex
-			// container renders them losslessly via marshalScalar during JSON
-			// serialization, independent of this config gate.
-			// See databricks/databricks-sql-go#274 and #253.
-			if dbType == cli_service.TTypeId_DECIMAL_TYPE && ars.UseArrowNativeDecimal {
-				if s, ok := ars.rowValues.DecimalStringValue(i, rowNumber); ok {
-					destination[i] = s
-					continue
-				}
-			}
-
-			// get the value from the column values holder
-			var err1 error
-			destination[i], err1 = ars.rowValues.Value(i, rowNumber)
-			if err1 != nil {
-				err = dbsqlerrint.NewDriverError(ars.ctx, errArrowRowsColumnValue(col.name), err1)
-			}
+			err = dbsqlerrint.NewDriverError(ars.ctx, errArrowRowsColumnValue(col.name), err1)
 		}
 	}
 
@@ -265,7 +252,6 @@ func (ars *arrowRowScanner) loadBatchFor(rowNumber int64) dbsqlerr.DBError {
 	if ars == nil {
 		return dbsqlerrint.NewDriverError(context.Background(), errArrowRowsNoArrowBatches, nil)
 	}
-
 	if ars.batchIterator == nil {
 		return dbsqlerrint.NewDriverError(ars.ctx, errArrowRowsNoArrowBatches, nil)
 	}
@@ -273,6 +259,9 @@ func (ars *arrowRowScanner) loadBatchFor(rowNumber int64) dbsqlerr.DBError {
 	// if the batch already loaded we can just return
 	if ars.rowValues != nil && ars.rowValues.Contains(rowNumber) {
 		return nil
+	}
+	if ars.scanError != nil {
+		return ars.scanError
 	}
 
 	// check for things like going backwards, rowNumber < 0, etc.
@@ -312,25 +301,11 @@ func (ars *arrowRowScanner) loadBatchFor(rowNumber int64) dbsqlerr.DBError {
 		}
 	}
 
-	// for each column we want to create an arrow array specific to the data type
-	for i, col := range sar.Columns() {
-		func() {
-			col.Retain()
-			defer col.Release()
-
-			colData := col.Data()
-			colData.Retain()
-			defer colData.Release()
-
-			err := ars.rowValues.SetColumnValues(i, colData)
-			if err != nil {
-				ars.Error().Msg(err.Error())
-			}
-		}()
+	if err := ars.rowValues.setRecord(sar, ars.colInfo, ars.ArrowConfig); err != nil {
+		ars.Err(err).Msg(errArrowRowsSetColumnValues)
+		ars.scanError = dbsqlerrint.NewDriverError(ars.ctx, errArrowRowsSetColumnValues, err)
+		return ars.scanError
 	}
-
-	// Update the delimiter in rowValues to reflect the currently loaded set of rows
-	ars.rowValues.SetDelimiter(rowscanner.NewDelimiter(sar.Start(), sar.Count()))
 	return nil
 }
 
@@ -621,7 +596,7 @@ func (vcm *arrowValueContainerMaker) makeColumnValuesContainers(ars *arrowRowSca
 			columnValueHolders[i] = holder
 		}
 
-		ars.rowValues = NewRowValues(d, columnValueHolders)
+		ars.rowValues = newRowValues(d, columnValueHolders)
 	}
 
 	return nil

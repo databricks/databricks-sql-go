@@ -249,8 +249,7 @@ func TestArrowRowScanner(t *testing.T) {
 
 		var ok bool
 
-		rowValues, ok := ars.rowValues.(*rowValues)
-		assert.True(t, ok)
+		rowValues := ars.rowValues
 
 		_, ok = rowValues.columnValueHolders[0].(*columnValuesTyped[*array.Boolean, bool])
 		assert.True(t, ok)
@@ -325,8 +324,7 @@ func TestArrowRowScanner(t *testing.T) {
 
 		var ok bool
 
-		rowValues, ok := ars.rowValues.(*rowValues)
-		assert.True(t, ok)
+		rowValues := ars.rowValues
 
 		// timestamp
 		_, ok = rowValues.columnValueHolders[8].(*timestampValueContainer)
@@ -454,7 +452,7 @@ func TestArrowRowScanner(t *testing.T) {
 		ars := d.(*arrowRowScanner)
 		var releaseCount int
 		fc := &fakeColumnValues{fnRelease: func() { releaseCount++ }}
-		ars.rowValues = NewRowValues(rowscanner.NewDelimiter(0, 1), []columnValues{fc, fc, fc})
+		ars.rowValues = newRowValues(rowscanner.NewDelimiter(0, 1), []columnValues{fc, fc, fc})
 		d.Close()
 		assert.Equal(t, 3, releaseCount)
 	})
@@ -512,31 +510,31 @@ func TestArrowRowScanner(t *testing.T) {
 			for i := range ars.arrowSchema.Fields() {
 				columnValueHolders[i] = &fakeColumnValues{}
 			}
-			ars.rowValues = NewRowValues(rowscanner.NewDelimiter(0, 0), make([]columnValues, len(ars.arrowSchema.Fields())))
+			ars.rowValues = newRowValues(rowscanner.NewDelimiter(0, 0), columnValueHolders)
 			return nil
 		}}
 
 		err := ars.loadBatchFor(0)
 		assert.Nil(t, err)
-		assert.Equal(t, len(metadataResp.Schema.Columns), ars.rowValues.NColumns())
+		assert.Len(t, ars.rowValues.columnValueHolders, len(metadataResp.Schema.Columns))
 		assert.Equal(t, 1, callCount)
 		assert.Equal(t, 1, fbi.callCount)
 
 		err = ars.loadBatchFor(1)
 		assert.Nil(t, err)
-		assert.Equal(t, len(metadataResp.Schema.Columns), ars.rowValues.NColumns())
+		assert.Len(t, ars.rowValues.columnValueHolders, len(metadataResp.Schema.Columns))
 		assert.Equal(t, 1, callCount)
 		assert.Equal(t, 1, fbi.callCount)
 
 		err = ars.loadBatchFor(2)
 		assert.Nil(t, err)
-		assert.Equal(t, len(metadataResp.Schema.Columns), ars.rowValues.NColumns())
+		assert.Len(t, ars.rowValues.columnValueHolders, len(metadataResp.Schema.Columns))
 		assert.Equal(t, 1, callCount)
 		assert.Equal(t, 1, fbi.callCount)
 
 		err = ars.loadBatchFor(5)
 		assert.Nil(t, err)
-		assert.Equal(t, len(metadataResp.Schema.Columns), ars.rowValues.NColumns())
+		assert.Len(t, ars.rowValues.columnValueHolders, len(metadataResp.Schema.Columns))
 		assert.Equal(t, 1, callCount)
 		assert.Equal(t, 2, fbi.callCount)
 
@@ -882,7 +880,7 @@ func TestArrowRowScanner(t *testing.T) {
 				for i := range ars.arrowSchema.Fields() {
 					columnValueHolders[i] = &fakeColumnValues{}
 				}
-				ars.rowValues = NewRowValues(rowscanner.NewDelimiter(0, 0), columnValueHolders)
+				ars.rowValues = newRowValues(rowscanner.NewDelimiter(0, 0), columnValueHolders)
 				return nil
 			}}
 
@@ -1615,9 +1613,10 @@ func TestArrowRowScanner(t *testing.T) {
 }
 
 type fakeColumnValues struct {
-	fnValue   func(int) any
-	fnIsNull  func(int) bool
-	fnRelease func()
+	fnValue         func(int) any
+	fnIsNull        func(int) bool
+	fnRelease       func()
+	fnSetValueArray func(arrow.ArrayData) error
 }
 
 func (fc *fakeColumnValues) Value(i int) (any, error) {
@@ -1641,6 +1640,9 @@ func (fc *fakeColumnValues) Release() {
 }
 
 func (cv *fakeColumnValues) SetValueArray(colData arrow.ArrayData) error {
+	if cv.fnSetValueArray != nil {
+		return cv.fnSetValueArray(colData)
+	}
 	return nil
 }
 
@@ -2139,29 +2141,6 @@ func TestDecimal128ContainerNativeDecimal(t *testing.T) {
 		assert.Equal(t, float64(5.15), v)
 	})
 
-	t.Run("rowValues.DecimalStringValue returns lossless string for a decimal holder", func(t *testing.T) {
-		c := newDecimal128Container(t, 10, 2, []string{"5.15", ""})
-		rv := NewRowValues(rowscanner.NewDelimiter(0, 2), []columnValues{c})
-
-		assert.False(t, rv.IsNull(0, 0))
-		s, ok := rv.DecimalStringValue(0, 0)
-		assert.True(t, ok)
-		assert.Equal(t, "5.15", s)
-
-		// Value still returns the legacy float64 (used for nested rendering).
-		v, err := rv.Value(0, 0)
-		assert.NoError(t, err)
-		assert.Equal(t, float64(5.15), v)
-
-		assert.True(t, rv.IsNull(0, 1))
-	})
-
-	t.Run("rowValues.DecimalStringValue reports ok=false for non-decimal holders", func(t *testing.T) {
-		rv := NewRowValues(rowscanner.NewDelimiter(0, 1), []columnValues{&columnValuesTyped[*array.String, string]{}})
-		s, ok := rv.DecimalStringValue(0, 0)
-		assert.False(t, ok)
-		assert.Equal(t, "", s)
-	})
 }
 
 // TestScanRowNativeDecimal drives the full ScanRow path with a real
@@ -2220,7 +2199,7 @@ func TestScanRowNativeDecimal(t *testing.T) {
 		// Install a real decimal128Container holding the high-precision value.
 		ars.valueContainerMaker = &fakeValueContainerMaker{fnMakeColumnValuesContainers: func(ars *arrowRowScanner, _ rowscanner.Delimiter) dbsqlerr.DBError {
 			c := newDecimal128Container(t, precision, scale, []string{highPrecision})
-			ars.rowValues = NewRowValues(rowscanner.NewDelimiter(0, 1), []columnValues{c})
+			ars.rowValues = newRowValues(rowscanner.NewDelimiter(0, 1), []columnValues{c})
 			return nil
 		}}
 
