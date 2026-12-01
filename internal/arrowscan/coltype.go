@@ -220,15 +220,15 @@ func logicalTypeName(field arrow.Field) string {
 	return ""
 }
 
-// childLocation returns the location to render a nested child field's values
-// in: a TIMESTAMP_NTZ child (see IsTimestampNTZField) is a wall clock and must
+// childLocation returns the location and NTZ identity of a nested child field.
+// A TIMESTAMP_NTZ child (see IsTimestampNTZField) is a wall clock and must
 // not be shifted into the session location, so it renders in UTC (the stored
 // wall clock); every other child inherits loc.
-func childLocation(field arrow.Field, loc *time.Location) *time.Location {
+func childLocation(field arrow.Field, loc *time.Location) (*time.Location, bool) {
 	if IsTimestampNTZField(field) {
-		return time.UTC
+		return time.UTC, true
 	}
-	return loc
+	return loc, false
 }
 
 // timestampColumnTypeInfo reports TIMESTAMP_NTZ or TIMESTAMP for an Arrow
