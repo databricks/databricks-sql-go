@@ -231,8 +231,8 @@ typedef struct kernel_result_stream_canceller_t kernel_result_stream_canceller_t
  *
  * Build a config, set exactly one connection form and exactly one auth
  * form, then hand it to `kernel_session_open` (which consumes it). Only
- * PAT, OAuth M2M, and OAuth U2M (interactive browser flow) auth are
- * exposed over the C ABI.
+ * PAT, OAuth M2M, OAuth U2M (interactive browser flow) and a host
+ * credentials callback are exposed over the C ABI.
  */
 KernelStatusCode kernel_session_config_new(KernelSessionConfig** out);
 void kernel_session_config_free(KernelSessionConfig* config);
@@ -312,6 +312,35 @@ KernelStatusCode kernel_session_config_set_auth_azure_sp(KernelSessionConfig* co
                                                          const char* azure_client_secret,
                                                          const char* azure_tenant_id,
                                                          const char* azure_workspace_resource_id);
+
+/* Host credentials callback. The kernel calls `callback` once per
+ * authenticated request (retries included, no kernel cache). The callback adds
+ * headers with kernel_auth_headers_add (usually `Authorization` plus any extra
+ * headers), which replace custom headers of the same name, and returns 0. Any
+ * other return fails that request with
+ * KernelStatusCode_Unauthenticated and no retry; call
+ * kernel_auth_headers_set_error first to give the reason (no credentials). The
+ * kernel copies every string before the callback returns. Values with CR, LF or
+ * NUL fail the request; User-Agent, Content-Type, Content-Length, Host,
+ * Transfer-Encoding, Connection and x-databricks-org-id are ignored. The
+ * kernel's token-federation exchange does not run for this mode, and
+ * set_identity_federation_client_id does not apply to it.
+ *
+ * The callback runs on kernel threads, possibly concurrently, and must not call
+ * kernel entry points other than kernel_auth_headers_*. `release` (may be NULL)
+ * is called exactly once with `user_data` when the kernel no longer needs it:
+ * after the session is closed and dropped, when the config is freed without
+ * opening, or when a later set_auth_* call replaces this one. */
+typedef struct KernelAuthHeaders KernelAuthHeaders;
+typedef int32_t (*KernelAuthHeadersCallback)(void* user_data, KernelAuthHeaders* headers);
+typedef void (*KernelAuthReleaseCallback)(void* user_data);
+KernelStatusCode kernel_session_config_set_auth_external(KernelSessionConfig* config,
+                                                         KernelAuthHeadersCallback callback,
+                                                         KernelAuthReleaseCallback release,
+                                                         void* user_data);
+KernelStatusCode kernel_auth_headers_add(KernelAuthHeaders* headers, const char* name,
+                                         const char* value);
+KernelStatusCode kernel_auth_headers_set_error(KernelAuthHeaders* headers, const char* message);
 
 /* Optional SP-wide Workload Identity Federation client id used by mandatory
  * token exchange. Unset selects BYOT / account-wide WIF. */
@@ -486,6 +515,32 @@ KernelStatusCode kernel_session_config_set_tls_skip_hostname_verification(Kernel
 KernelStatusCode kernel_session_config_set_tls_client_certificate(
     KernelSessionConfig* config, const uint8_t* cert_pem, size_t cert_len,
     const uint8_t* key_pem, size_t key_len);
+
+/* Enable or disable TLS certificate-revocation checking (default: off).
+ *
+ * Supported only on Windows with the tls-rustls backend, where Windows CryptoAPI
+ * checks the revocation of the chain it builds for the server certificate, after
+ * webpki has verified the chain. A revoked certificate is always rejected.
+ * `accept_undetermined` governs a status that cannot be determined (a fetch
+ * failure or timeout, an offline status, a partial chain): false rejects it
+ * (strict), true accepts it. `check_revocation` false disables the check whatever
+ * `accept_undetermined` says. Revocation is also skipped when the self-signed
+ * setter is set.
+ *
+ * CRL and OCSP retrieval uses Windows networking and proxy settings, not the
+ * kernel's proxy configuration, and Windows caches the results. The check is
+ * synchronous: it blocks the calling thread's TLS handshake until CryptoAPI
+ * returns, so a connect or operation timeout can be exceeded by up to the
+ * revocation budget (about 10 s for CRL and OCSP retrieval in total, shared by a
+ * handshake's one or two chain builds; AIA and other chain-building fetches are
+ * bounded per URL, not in total). Session
+ * resumption is disabled while checking is on.
+ *
+ * Requesting it on any other platform, or on tls-native, makes opening a session
+ * fail with InvalidArgument, and the error names the unsupported platform or
+ * backend. So does requesting it for a host that is not https. */
+KernelStatusCode kernel_session_config_set_tls_certificate_revocation(
+    KernelSessionConfig* config, bool check_revocation, bool accept_undetermined);
 
 /* Configure the HTTP retry / backoff policy. `min_wait_ms` / `max_wait_ms`
  * are the backoff-wait bounds between attempts (the wait is exponential

@@ -89,6 +89,29 @@ func TestIsSessionFatalInvalidSessionHandle(t *testing.T) {
 	}
 }
 
+// A custom credentials provider failure is local (nothing was sent), so the
+// session survives; a server-side 401 still evicts.
+func TestIsSessionFatalCustomProviderFailure(t *testing.T) {
+	cases := []struct {
+		name string
+		err  *KernelError
+		want bool
+	}{
+		{"provider failed", &KernelError{Code: statusUnauthenticated, Message: "Custom credentials provider failed: ddf-broken"}, false},
+		{"provider returned invalid value", &KernelError{Code: statusUnauthenticated, Message: "Custom credentials provider returned an invalid value for header \"Authorization\""}, false},
+		{"server 401", &KernelError{Code: statusUnauthenticated, Message: "HTTP 401: Credential was not sent", HTTPStatus: 401}, true},
+		{"server echoes provider text", &KernelError{Code: statusUnauthenticated, Message: "HTTP 401: custom credentials provider token expired", HTTPStatus: 401}, true},
+		{"provider text on another code", &KernelError{Code: statusNetworkError, Message: "Custom credentials provider failed"}, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := isSessionFatal(tc.err); got != tc.want {
+				t.Errorf("isSessionFatal(%v) = %v, want %v", tc.err, got, tc.want)
+			}
+		})
+	}
+}
+
 func TestIsSessionFatalNotFound(t *testing.T) {
 	cases := []struct {
 		name string

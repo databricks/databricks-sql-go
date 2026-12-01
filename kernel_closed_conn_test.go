@@ -7,6 +7,7 @@ import (
 	"crypto/tls"
 	"database/sql"
 	"database/sql/driver"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -15,6 +16,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/databricks/databricks-sql-go/v2/auth/tokenprovider"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -91,6 +93,64 @@ func TestKernelClosedConnRejectsStatementsWithoutRequests(t *testing.T) {
 	require.NoError(t, s.Close())
 	require.NoError(t, b.Close())
 	assert.Equal(t, int32(0), statements.Load())
+}
+
+// AC-4: a transient custom-provider failure fails only that statement. The pooled
+// conn stays valid, so the next statement reuses it and its server session.
+func TestKernelCustomProviderFailureKeepsPooledSession(t *testing.T) {
+	ca, caKey, caPEM := makeMTLSTestCA(t)
+	serverCert := makeMTLSTestLeaf(t, ca, caKey, "127.0.0.1", net.ParseIP("127.0.0.1"))
+	var creates, statements atomic.Int32
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		path := strings.TrimSuffix(r.URL.Path, "/")
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodPost && strings.HasSuffix(path, "/sessions"):
+			creates.Add(1)
+			_, _ = io.WriteString(w, `{"session_id":"provider-session"}`)
+		case r.Method == http.MethodPost && strings.HasSuffix(path, "/statements"):
+			statements.Add(1)
+			_, _ = io.WriteString(w, `{"statement_id":"s","status":{"state":"SUCCEEDED"},"manifest":{"format":"ARROW_STREAM","total_chunk_count":0,"total_row_count":0,"schema":{"column_count":1,"columns":[{"name":"x","type_name":"INT","type_text":"INT","position":0}]}}}`)
+		case r.Method == http.MethodDelete:
+			_, _ = io.WriteString(w, `{}`)
+		default: // feature flags
+			http.NotFound(w, r)
+		}
+	}))
+	srv.TLS = &tls.Config{Certificates: []tls.Certificate{serverCert.tlsCert}, MinVersion: tls.VersionTLS12}
+	srv.StartTLS()
+	t.Cleanup(srv.Close)
+
+	var fail atomic.Bool
+	connector, err := NewConnector(
+		WithServerHostname(srv.Listener.Addr().String()),
+		WithHTTPPath("/sql/1.0/warehouses/hermetic"),
+		WithAuthenticator(tokenprovider.NewAuthenticator(tokenprovider.NewExternalTokenProvider(func() (string, error) {
+			if fail.Load() {
+				return "", errors.New("ddf-transient-provider-failure")
+			}
+			return "dapi-hermetic-placeholder", nil
+		}))),
+		WithUseKernel(true),
+		WithRetries(-1, 0, 0),
+		WithKernelTrustedCerts(caPEM),
+	)
+	require.NoError(t, err)
+	db := sql.OpenDB(connector)
+	t.Cleanup(func() { _ = db.Close() })
+	db.SetMaxOpenConns(1)
+	ctx := context.Background()
+
+	_, err = db.ExecContext(ctx, "SELECT 1")
+	require.NoError(t, err)
+	fail.Store(true)
+	_, err = db.ExecContext(ctx, "SELECT 1")
+	require.ErrorContains(t, err, "ddf-transient-provider-failure")
+	fail.Store(false)
+	_, err = db.ExecContext(ctx, "SELECT 1")
+	require.NoError(t, err)
+	assert.Equal(t, int32(1), creates.Load(), "the pooled conn and its session survive the provider failure")
+	assert.Equal(t, int32(2), statements.Load(), "nothing sent for the failed statement")
 }
 
 func TestKernelDeadSessionRejectsPinnedConnWithoutRequests(t *testing.T) {

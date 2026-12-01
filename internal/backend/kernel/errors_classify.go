@@ -133,10 +133,14 @@ func isBadConnection(code int) bool {
 
 // isSessionFatal reports whether the connection must be evicted. Missing or
 // invalid session handles are fatal; other missing resources or invalid
-// arguments leave the session usable.
+// arguments leave the session usable. A custom credentials provider failure is
+// not fatal: it is raised locally before the request is sent, so the server
+// session is intact and only that operation fails, as on Thrift.
 func isSessionFatal(ke *KernelError) bool {
 	switch ke.Code {
-	case statusUnauthenticated, statusUnavailable, statusNetworkError:
+	case statusUnauthenticated:
+		return !isLocalProviderFailure(ke)
+	case statusUnavailable, statusNetworkError:
 		return true
 	case statusNotFound:
 		return strings.Contains(strings.ToLower(ke.Message), "session does not exist")
@@ -145,6 +149,14 @@ func isSessionFatal(ke *KernelError) bool {
 	default:
 		return false
 	}
+}
+
+// isLocalProviderFailure reports whether an Unauthenticated error came from the
+// kernel's custom credentials provider bridge (the callback failed or returned
+// headers the kernel rejects) rather than from the server: the kernel names the
+// provider in the message, and no HTTP response was received.
+func isLocalProviderFailure(ke *KernelError) bool {
+	return ke.HTTPStatus == 0 && strings.Contains(strings.ToLower(ke.Message), "custom credentials provider")
 }
 
 // isUserFault reports whether a status code is a user/query fault (a bad SQL

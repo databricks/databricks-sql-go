@@ -4,6 +4,7 @@
 
 ### Driver changes
 
+- Support custom authenticators and token providers (`WithAuthenticator`, `WithTokenProvider`, `WithExternalToken`, `WithStaticToken`, `WithFederatedTokenProvider*`) on the kernel backend, called on every request as on Thrift. Federated tokens now refresh instead of being read once at connect.
 - Read buffered kernel result batches without a runtime hop, falling back to a blocking fetch when needed.
 - Honor `WithPort` and the DSN port on the kernel backend, including after automatic Reyden recovery, instead of rejecting a non-default port. IPv6 hosts need brackets, and a port the kernel rejects returns an error wrapping both `ErrInvalidKernelConfig` and `ErrNotSupportedByKernel`.
 - **Behavior change:** Nested `DATE` and `TIMESTAMP_NTZ` text changes in every session time zone, UTC included, with no option to restore the old text. This covers `ARRAY` elements, `MAP` values and keys, and `STRUCT` fields (databricks/databricks-sql-go#604).

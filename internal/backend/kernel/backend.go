@@ -624,7 +624,8 @@ func describeRetry(r *RetryConfig) string {
 // kernel_session_config_set_auth_* call (M2M scopes go through set_oauth_scopes).
 // PAT and M2M are plain value setters; U2M records the client id / redirect port /
 // scopes and the kernel owns the browser (PKCE) flow, started when the session
-// opens. Empty string args are passed as NULL so the kernel applies its own
+// opens; External registers the driver authenticator as a per-request callback
+// (see setAuthExternal). Empty string args are passed as NULL so the kernel applies its own
 // defaults (e.g. U2M's public client / default port).
 func (k *KernelBackend) setAuth(cfg *C.KernelSessionConfig) error {
 	switch k.cfg.Auth.Mode {
@@ -670,6 +671,10 @@ func (k *KernelBackend) setAuth(cfg *C.KernelSessionConfig) error {
 			return C.kernel_session_config_set_u2m_token_cache_config(cfg, C.bool(k.cfg.TokenCacheEnabled), nil)
 		}); err != nil {
 			return fmt.Errorf("kernel: set_u2m_token_cache_config: %w", toConnError(err))
+		}
+	case AuthExternal:
+		if err := setAuthExternal(cfg, k.cfg.Auth.Authenticator, k.cfg.Auth.RequestURL); err != nil {
+			return fmt.Errorf("kernel: set_auth_external: %w", toConnError(err))
 		}
 	default: // AuthPAT
 		tok := newCStr(k.cfg.Auth.Token)
