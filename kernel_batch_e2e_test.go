@@ -23,13 +23,16 @@ func TestKernelE2EResultLifecycleAndReuse(test *testing.T) {
 		FROM range(1000000) ORDER BY id`
 	for _, mode := range []string{"limit", "early close", "cancel"} {
 		test.Run(mode, func(test *testing.T) {
+			connection, err := database.Conn(context.Background())
+			require.NoError(test, err)
+			test.Cleanup(func() { require.NoError(test, connection.Close()) })
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 			statement := query
 			if mode == "limit" {
 				statement += " LIMIT 10000"
 			}
-			result, err := database.QueryContext(ctx, statement)
+			result, err := connection.QueryContext(ctx, statement)
 			require.NoError(test, err)
 			defer result.Close() //nolint:errcheck
 			var count int64
@@ -66,7 +69,7 @@ func TestKernelE2EResultLifecycleAndReuse(test *testing.T) {
 			}
 			require.NoError(test, result.Close())
 			var value int
-			require.NoError(test, database.QueryRowContext(context.Background(), "SELECT 1").Scan(&value))
+			require.NoError(test, connection.QueryRowContext(context.Background(), "SELECT 1").Scan(&value))
 			require.Equal(test, 1, value)
 		})
 	}
