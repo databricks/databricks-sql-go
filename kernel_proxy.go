@@ -2,8 +2,10 @@ package dbsql
 
 import (
 	"fmt"
+	"net"
 	"net/http"
 	"net/url"
+	"strconv"
 
 	"github.com/databricks/databricks-sql-go/v2/internal/config"
 )
@@ -43,11 +45,16 @@ func proxyForEndpointFunc(cfg *config.Config, resolve func(*http.Request) (*url.
 	if scheme == "" {
 		scheme = "https"
 	}
-	endpoint := fmt.Sprintf("%s://%s", scheme, cfg.Host)
-	if cfg.Port != 0 {
-		endpoint = fmt.Sprintf("%s://%s:%d", scheme, cfg.Host, cfg.Port)
+	endpoint, err := url.Parse(fmt.Sprintf("%s://%s", scheme, cfg.Host))
+	if err != nil {
+		return ""
 	}
-	req, err := http.NewRequest(http.MethodPost, endpoint, nil)
+	// A port already in the host wins, as in the kernel; appending cfg.Port too
+	// would build an unparsable `h:8443:443` and silently skip the proxy.
+	if endpoint.Port() == "" && cfg.Port != 0 {
+		endpoint.Host = net.JoinHostPort(endpoint.Hostname(), strconv.Itoa(cfg.Port))
+	}
+	req, err := http.NewRequest(http.MethodPost, endpoint.String(), nil)
 	if err != nil {
 		return ""
 	}

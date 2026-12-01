@@ -216,6 +216,30 @@ func TestReydenReactiveRecovery(t *testing.T) {
 		assert.True(t, warehouse_cache.IsKnownReyden(tt.host, tt.warehouseID),
 			"warehouse should be marked Reyden after the rejection")
 	})
+
+	t.Run("recovery onto the kernel keeps a custom WithPort", func(t *testing.T) {
+		defer warehouse_cache.ClearCache()
+
+		tt := NewTestReydenFallback()
+		var kernelCfg kernel.Config
+		conn := tt.makeConnector(
+			func(ctx context.Context, cfg *config.Config, client *http.Client) (backend.Backend, error) {
+				return &fakeThriftBackend{openSessionErr: dbsqlerrint.NewReydenThriftUnsupportedError(
+					"Lakehouse/RT is not supported for Thrift protocol")}, nil
+			},
+			func(ctx context.Context, cfg *config.Config) (backend.Backend, error) {
+				kernelCfg = buildKernelConfig(cfg, kernel.Auth{Mode: kernel.AuthPAT, Token: "test-token"})
+				return &fakeKernelBackend{}, nil
+			},
+		)
+		WithPort(8443)(conn.cfg)
+
+		_, _, err := conn.openSessionWithReydenFallback(context.Background())
+		require.NoError(t, err)
+		// The host and port are passed through; the kernel validates the pair at connect.
+		assert.Equal(t, "reyden.example.com", kernelCfg.Host)
+		assert.Equal(t, 8443, kernelCfg.Port)
+	})
 }
 
 func TestReydenPreCheck(t *testing.T) {
