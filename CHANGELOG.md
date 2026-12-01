@@ -4,6 +4,7 @@
 
 ### Driver changes
 
+- Read buffered kernel result batches without a runtime hop, falling back to a blocking fetch when needed.
 - Honor `WithPort` and the DSN port on the kernel backend, including after automatic Reyden recovery, instead of rejecting a non-default port. IPv6 hosts need brackets, and a port the kernel rejects returns an error wrapping both `ErrInvalidKernelConfig` and `ErrNotSupportedByKernel`.
 - **Behavior change:** Nested `DATE` and `TIMESTAMP_NTZ` text changes in every session time zone, UTC included, with no option to restore the old text. This covers `ARRAY` elements, `MAP` values and keys, and `STRUCT` fields (databricks/databricks-sql-go#604).
   - `DATE`: previously Arrow midnight shifted into the session zone, rendered with `time.Time.String()` layout `2006-01-02 15:04:05.999999999 -0700 MST`, e.g. `"2020-12-31 00:00:00 +0000 UTC"` (UTC) or `"2020-12-30 16:00:00 -0800 PST"` (America/Los_Angeles). Now `2006-01-02`, e.g. `"2020-12-31"`: the time (`00:00:00` in UTC) and zone are dropped, and the date is no longer shifted into the session zone.
