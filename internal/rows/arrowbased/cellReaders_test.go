@@ -10,7 +10,9 @@ import (
 
 	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/apache/arrow-go/v18/arrow/array"
+	"github.com/apache/arrow-go/v18/arrow/bitutil"
 	"github.com/apache/arrow-go/v18/arrow/memory"
+	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/require"
 
 	"github.com/databricks/databricks-sql-go/v2/internal/arrowscan"
@@ -318,7 +320,7 @@ func TestBoundUnknownNullCountWithoutBitmap(t *testing.T) {
 	}
 }
 
-func TestBoundUnknownNullCountWithBitmap(t *testing.T) {
+func TestBoundUnknownZeroNullCountUsesDirectReader(t *testing.T) {
 	builder := array.NewInt32Builder(memory.DefaultAllocator)
 	defer builder.Release()
 	builder.AppendNull()
@@ -335,6 +337,11 @@ func TestBoundUnknownNullCountWithBitmap(t *testing.T) {
 	require.NoError(t, scanner.ScanRow(destination, 41))
 	require.Equal(t, int32(1234567), destination[0])
 	require.Equal(t, 1, counter.reads)
+	require.Zero(t, values.Data().NullN())
+	bitutil.ClearBit(values.NullBitmapBytes(), values.Data().Offset())
+	require.True(t, values.IsNull(0))
+	require.NoError(t, scanner.ScanRow(destination, 41))
+	require.Equal(t, int32(1234567), destination[0])
 }
 
 type missingBitmapArray struct {
@@ -427,6 +434,22 @@ func TestBoundScanRowRejectsExtraDestinationColumns(t *testing.T) {
 	require.Equal(t, []driver.Value{"first", "second"}, destination)
 }
 
+func TestBoundScanRowRejectsNarrowDestination(t *testing.T) {
+	builder := array.NewInt32Builder(memory.DefaultAllocator)
+	defer builder.Release()
+	builder.Append(7)
+	values := builder.NewArray()
+	defer values.Release()
+	scanner := readerTestScanner([]arrow.Field{
+		{Name: "first", Type: arrow.PrimitiveTypes.Int32},
+		{Name: "second", Type: arrow.PrimitiveTypes.Int32},
+	}, []cli_service.TTypeId{cli_service.TTypeId_INT_TYPE, cli_service.TTypeId_INT_TYPE}, config.ArrowConfig{}, time.UTC, []arrow.Array{values, values})
+	defer scanner.Close()
+	destination := []driver.Value{"unchanged"}
+	require.ErrorContains(t, scanner.ScanRow(destination, 41), errArrowRowsReaderMismatch)
+	require.Equal(t, []driver.Value{"unchanged"}, destination)
+}
+
 func TestRowValuesSetRecordRequiresReaders(t *testing.T) {
 	builder := array.NewInt32Builder(memory.DefaultAllocator)
 	defer builder.Release()
@@ -463,6 +486,8 @@ func TestBoundScanRowSetRecordFailureIsSticky(t *testing.T) {
 	})
 	batch.Delimiter = rowscanner.NewDelimiter(41, 4)
 	scanner.Delimiter = batch.Delimiter
+	var output bytes.Buffer
+	scanner.DBSQLLogger = &dbsqllog.DBSQLLogger{Logger: zerolog.New(&output)}
 	setError := fmt.Errorf("set failed")
 	setCalls := 0
 	scanner.rowValues = newRowValues(rowscanner.NewDelimiter(39, 2), []columnValues{&fakeColumnValues{
@@ -491,6 +516,9 @@ func TestBoundScanRowSetRecordFailureIsSticky(t *testing.T) {
 	}
 	require.Equal(t, 1, setCalls)
 	require.Equal(t, 1, scanner.batchIterator.(*fakeBatchIterator).callCount)
+	require.Equal(t, 1, bytes.Count(output.Bytes(), []byte(`"level":"error"`)))
+	require.Contains(t, output.String(), errArrowRowsSetColumnValues)
+	require.Contains(t, output.String(), setError.Error())
 }
 
 func TestBoundUnknownHolderOwnsNullSemantics(t *testing.T) {

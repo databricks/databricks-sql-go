@@ -302,6 +302,7 @@ func (ars *arrowRowScanner) loadBatchFor(rowNumber int64) dbsqlerr.DBError {
 	}
 
 	if err := ars.rowValues.setRecord(sar, ars.colInfo, ars.ArrowConfig); err != nil {
+		ars.Err(err).Msg(errArrowRowsSetColumnValues)
 		ars.scanError = dbsqlerrint.NewDriverError(ars.ctx, errArrowRowsSetColumnValues, err)
 		return ars.scanError
 	}
