@@ -64,8 +64,8 @@ type kernelRows struct {
 	op        *kernelOp
 	stream    *C.kernel_result_stream_t
 	callbacks *dbsqlrows.TelemetryCallbacks
-	// beforeBlockingFetch is a test hook; nil in production.
-	beforeBlockingFetch func()
+	// beforeBlockingFetch is nil in production; returning false probes without blocking.
+	beforeBlockingFetch func() bool
 
 	cols       []string
 	colTypes   []arrowscan.ColumnTypeInfo // per-column type metadata (PECOBLR-3692)
@@ -300,19 +300,24 @@ func (r *kernelRows) nextBatch() error {
 	}
 	var carr C.struct_ArrowArray
 	var csch C.struct_ArrowSchema
+	probePending := false
 	if err := call(func() C.KernelStatusCode {
 		var ready C.bool
 		status := C.kernel_result_stream_try_next_batch(r.stream, &ready, &carr, &csch)
 		if status != C.KernelStatusCode_Success || bool(ready) {
 			return status
 		}
-		if r.beforeBlockingFetch != nil {
-			r.beforeBlockingFetch()
+		if r.beforeBlockingFetch != nil && !r.beforeBlockingFetch() {
+			probePending = true
+			return C.KernelStatusCode_Success
 		}
 		return C.kernel_result_stream_next_batch(r.stream, &carr, &csch)
 	}); err != nil {
 		r.op.backend.evictIfSessionFatal(err)
 		return fmt.Errorf("kernel: next_batch: %w", toStatementError(err))
+	}
+	if probePending {
+		return io.ErrNoProgress
 	}
 	if carr.release == nil {
 		r.eof = true

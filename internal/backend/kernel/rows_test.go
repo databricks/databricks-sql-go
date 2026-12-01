@@ -236,9 +236,10 @@ func countBlockingFetches(rows *kernelRows) (*atomic.Int32, <-chan struct{}) {
 	var count atomic.Int32
 	blocking := make(chan struct{})
 	var once sync.Once
-	rows.beforeBlockingFetch = func() {
+	rows.beforeBlockingFetch = func() bool {
 		count.Add(1)
 		once.Do(func() { close(blocking) })
+		return true
 	}
 	return &count, blocking
 }
@@ -298,10 +299,28 @@ func TestKernelRowsCloudFetchBufferedChunks(test *testing.T) {
 	case <-time.After(5 * time.Second):
 		test.Fatal("CloudFetch downloads did not complete")
 	}
-	time.Sleep(20 * time.Millisecond)
-	blockingFetches, _ := countBlockingFetches(rows)
+	pendingProbes := 0
+	rows.beforeBlockingFetch = func() bool {
+		pendingProbes++
+		return false
+	}
+	pollBatch := func() error {
+		deadline := time.Now().Add(5 * time.Second)
+		for {
+			before := pendingProbes
+			err := rows.nextBatch()
+			if pendingProbes != before {
+				require.ErrorIs(test, err, io.ErrNoProgress, "a pending probe must not block")
+			}
+			if !errors.Is(err, io.ErrNoProgress) || time.Now().After(deadline) {
+				return err
+			}
+			time.Sleep(time.Millisecond)
+		}
+	}
 	values := make([]driver.Value, 3)
 	for chunk := 0; chunk < chunks; chunk++ {
+		require.NoError(test, pollBatch(), "CloudFetch try must become ready for chunk %d", chunk)
 		want := [][]driver.Value{
 			{true, float32(chunk) + 1.25, math.Inf(1)},
 			{false, float32(-2.5), math.SmallestNonzeroFloat64},
@@ -312,11 +331,11 @@ func TestKernelRowsCloudFetchBufferedChunks(test *testing.T) {
 			require.Equal(test, expected, values)
 		}
 	}
+	require.ErrorIs(test, pollBatch(), io.EOF)
 	require.ErrorIs(test, rows.Next(values), io.EOF)
 	require.EqualValues(test, chunks, cloudFetch.downloads.Load())
-	test.Logf("CloudFetch: %d chunks, %d rows, %d blocking fetches", chunks, chunks*3, blockingFetches.Load())
-	// Allow scheduler contention; disabling the try path produces chunks+1 blocking fetches.
-	require.LessOrEqual(test, blockingFetches.Load(), int32(chunks/2), "downloaded CloudFetch chunks must use try_next_batch")
+	require.Equal(test, chunks, rows.chunkCount)
+	test.Logf("CloudFetch: %d chunks, %d rows, 0 blocking fetches; %d pending probes", chunks, chunks*3, pendingProbes)
 }
 
 func TestKernelRowsPendingBatch(test *testing.T) {
