@@ -14,7 +14,9 @@
 //   - map         → {"k0":v0,"k1":v1,...}   (keys stringified)
 //   - struct      → {"field0":v0,...}
 //   - nested NULL → null
-//   - DATE/TIMESTAMP → quoted time.Time.String() (matches Thrift)
+//   - DATE → "2006-01-02", without a zone
+//   - TIMESTAMP_NTZ → "2006-01-02 15:04:05.999999999", without a zone
+//   - TIMESTAMP → quoted time.Time.String() (matches Thrift)
 //   - TIME → quoted clock-only text, with trailing fractional zeros omitted
 //   - nested decimal → exact scale-applied JSON number literal (never a lossy
 //     float64), matching Thrift's marshalScalar → ValueString
@@ -36,6 +38,7 @@ import (
 	"github.com/apache/arrow-go/v18/arrow/array"
 	"github.com/databricks/databricks-sql-go/v2/internal/decimalfmt"
 	"github.com/databricks/databricks-sql-go/v2/internal/jsonfmt"
+	"github.com/databricks/databricks-sql-go/v2/internal/temporalfmt"
 )
 
 // ScanCell extracts one cell as a driver.Value. Scalars map to their Go value:
@@ -50,8 +53,8 @@ import (
 // day-time/year-month arrive as native arrow duration/month-interval and format to
 // the same string the Thrift path receives pre-formatted from the server. NULLs
 // map to nil. A genuinely unhandled type returns an error rather than a silently
-// wrong value. loc renders DATE / TIMESTAMP in the session time zone (nil = UTC,
-// arrow's ToTime default).
+// wrong value. For top-level values, loc renders DATE / TIMESTAMP in the session
+// time zone (nil = UTC, arrow's ToTime default).
 func ScanCell(col arrow.Array, row int, loc *time.Location) (driver.Value, error) {
 	return ScanCellCached(col, row, loc, nil)
 }
@@ -425,21 +428,20 @@ func inLocation(t time.Time, loc *time.Location) time.Time {
 }
 
 // renderJSONString renders one nested cell as a JSON string (nil for a NULL
-// cell). loc is applied to any timestamp/date leaves, matching the top-level
-// scan and the Thrift path.
+// cell). loc is applied to zoned timestamp leaves, matching the Thrift path.
 func renderJSONString(col arrow.Array, row int, loc *time.Location, keys *StructKeyCache) (driver.Value, error) {
 	if col.IsNull(row) {
 		return nil, nil
 	}
 	var b strings.Builder
-	if err := writeJSON(&b, col, row, loc, keys); err != nil {
+	if err := writeJSON(&b, col, row, loc, false, keys); err != nil {
 		return nil, err
 	}
 	return b.String(), nil
 }
 
 // writeJSON writes the JSON form of col[row] into b, recursing for nested types.
-func writeJSON(b *strings.Builder, col arrow.Array, row int, loc *time.Location, keys *StructKeyCache) error {
+func writeJSON(b *strings.Builder, col arrow.Array, row int, loc *time.Location, ntz bool, keys *StructKeyCache) error {
 	if col.IsNull(row) {
 		b.WriteString("null")
 		return nil
@@ -460,6 +462,14 @@ func writeJSON(b *strings.Builder, col arrow.Array, row int, loc *time.Location,
 		return writeIntJSON(b, int64(c.Value(row)))
 	case *array.Int64:
 		return writeIntJSON(b, c.Value(row))
+	case *array.Date32:
+		var scratch [32]byte
+		b.Write(temporalfmt.AppendDate(scratch[:0], c.Value(row).ToTime()))
+		return nil
+	case *array.Date64:
+		var scratch [32]byte
+		b.Write(temporalfmt.AppendDate(scratch[:0], c.Value(row).ToTime()))
+		return nil
 	case *array.List:
 		// Use the offset-aware ValueOffsets, NOT Offsets()[row]: arrow-go's
 		// Offsets() returns the full un-sliced buffer, so a List with a non-zero
@@ -467,19 +477,20 @@ func writeJSON(b *strings.Builder, col arrow.Array, row int, loc *time.Location,
 		// re-slices preserving data.offset) must index offsets[row+data.offset].
 		// ValueOffsets does that; this mirrors the Thrift path's ValueOffsets use.
 		s, e := c.ValueOffsets(row)
-		elemLoc := childLocation(c.DataType().(*arrow.ListType).ElemField(), loc)
-		return writeListJSON(b, c.ListValues(), int(s), int(e), elemLoc, keys)
+		elemLoc, elemNTZ := childLocation(c.DataType().(*arrow.ListType).ElemField(), loc)
+		return writeListJSON(b, c.ListValues(), int(s), int(e), elemLoc, elemNTZ, keys)
 	case *array.LargeList:
 		// arrow-go's LargeList.ValueOffsets (unlike List's) does NOT add data.offset,
 		// so add it by hand to stay offset-correct.
 		off := c.Data().Offset()
-		elemLoc := childLocation(c.DataType().(*arrow.LargeListType).ElemField(), loc)
-		return writeListJSON(b, c.ListValues(), int(c.Offsets()[row+off]), int(c.Offsets()[row+off+1]), elemLoc, keys)
+		elemLoc, elemNTZ := childLocation(c.DataType().(*arrow.LargeListType).ElemField(), loc)
+		return writeListJSON(b, c.ListValues(), int(c.Offsets()[row+off]), int(c.Offsets()[row+off+1]), elemLoc, elemNTZ, keys)
 	case *array.FixedSizeList:
 		fdt := c.DataType().(*arrow.FixedSizeListType)
 		n := int(fdt.Len())
 		base := (row + c.Data().Offset()) * n
-		return writeListJSON(b, c.ListValues(), base, base+n, childLocation(fdt.ElemField(), loc), keys)
+		elemLoc, elemNTZ := childLocation(fdt.ElemField(), loc)
+		return writeListJSON(b, c.ListValues(), base, base+n, elemLoc, elemNTZ, keys)
 	case *array.Map:
 		return writeMapJSON(b, c, row, loc, keys)
 	case *array.Struct:
@@ -496,13 +507,13 @@ func writeJSON(b *strings.Builder, col arrow.Array, row int, loc *time.Location,
 		// (3.14)) is "3.14" but json.Marshal(float64(float32(3.14))) is
 		// "3.140000104904175". The Thrift nested path marshals the native float32,
 		// so widening here would break byte-parity for ARRAY/MAP/STRUCT<…FLOAT…>.
-		return writeScalarJSON(b, c.Value(row))
+		return writeScalarJSON(b, c.Value(row), false)
 	default:
 		v, err := scalarForJSON(col, row, loc)
 		if err != nil {
 			return err
 		}
-		return writeScalarJSON(b, v)
+		return writeScalarJSON(b, v, ntz)
 	}
 }
 
@@ -512,13 +523,13 @@ func writeIntJSON(b *strings.Builder, v int64) error {
 	return nil
 }
 
-func writeListJSON(b *strings.Builder, values arrow.Array, start, end int, loc *time.Location, keys *StructKeyCache) error {
+func writeListJSON(b *strings.Builder, values arrow.Array, start, end int, loc *time.Location, ntz bool, keys *StructKeyCache) error {
 	b.WriteByte('[')
 	for i := start; i < end; i++ {
 		if i > start {
 			b.WriteByte(',')
 		}
-		if err := writeJSON(b, values, i, loc, keys); err != nil {
+		if err := writeJSON(b, values, i, loc, ntz, keys); err != nil {
 			return err
 		}
 	}
@@ -541,8 +552,8 @@ func writeMapJSON(b *strings.Builder, m *array.Map, row int, loc *time.Location,
 	mapKeys := m.Keys()
 	items := m.Items()
 	mdt := m.DataType().(*arrow.MapType)
-	keyLoc := childLocation(mdt.KeyField(), loc)
-	itemLoc := childLocation(mdt.ItemField(), loc)
+	keyLoc, keyNTZ := childLocation(mdt.KeyField(), loc)
+	itemLoc, itemNTZ := childLocation(mdt.ItemField(), loc)
 	b.WriteByte('{')
 	for i := start; i < end; i++ {
 		if i > start {
@@ -553,11 +564,11 @@ func writeMapJSON(b *strings.Builder, m *array.Map, row int, loc *time.Location,
 		if err != nil {
 			return err
 		}
-		if err := writeJSONKey(b, kv); err != nil {
+		if err := writeJSONKey(b, kv, keyNTZ); err != nil {
 			return err
 		}
 		b.WriteByte(':')
-		if err := writeJSON(b, items, i, itemLoc, keys); err != nil {
+		if err := writeJSON(b, items, i, itemLoc, itemNTZ, keys); err != nil {
 			return err
 		}
 	}
@@ -579,7 +590,8 @@ func writeStructJSON(b *strings.Builder, s *array.Struct, row int, loc *time.Loc
 		b.WriteString(prefixes[f]) // pre-escaped `"name":`
 		// A TIMESTAMP_NTZ child (IsTimestampNTZField) may carry a physical
 		// TimeZone; keep its wall clock unshifted, like the top-level NTZ column.
-		if err := writeJSON(b, s.Field(f), row, childLocation(st.Field(f), loc), keys); err != nil {
+		fieldLoc, fieldNTZ := childLocation(st.Field(f), loc)
+		if err := writeJSON(b, s.Field(f), row, fieldLoc, fieldNTZ, keys); err != nil {
 			return err
 		}
 	}
@@ -593,11 +605,18 @@ func writeStructJSON(b *strings.Builder, s *array.Struct, row int, loc *time.Loc
 // base64 "YWJj" and a non-finite float as "NaN" / "Infinity" / "-Infinity"),
 // then quote-wrap the result if it is not already a JSON string (numbers/bools
 // become "7"/"true" keys). A marshal error is returned, as Thrift does.
-func writeJSONKey(b *strings.Builder, v any) error {
-	// A time.Time key renders as its quoted .String() (same special-case as
-	// writeScalarJSON / the Thrift marshalScalar), not RFC3339.
-	if t, ok := v.(time.Time); ok {
-		kb, _ := json.Marshal(t.String())
+func writeJSONKey(b *strings.Builder, v any, ntz bool) error {
+	if date, ok := v.(jsonDate); ok {
+		var scratch [32]byte
+		b.Write(temporalfmt.AppendDate(scratch[:0], time.Time(date)))
+		return nil
+	}
+	// Temporal keys use the same text as leaves, not RFC3339.
+	if timestamp, ok := v.(time.Time); ok {
+		if ntz {
+			return writeScalarJSON(b, v, ntz)
+		}
+		kb, _ := json.Marshal(timestamp.String())
 		b.Write(kb)
 		return nil
 	}
@@ -617,13 +636,18 @@ func writeJSONKey(b *strings.Builder, v any) error {
 }
 
 // writeScalarJSON writes a scalar leaf, mirroring the Thrift marshalScalar: a
-// time.Time becomes a quoted .String(); everything else uses jsonfmt.Append.
-func writeScalarJSON(b *strings.Builder, v any) error {
+// time.Time becomes a quoted .String() without a zone for NTZ leaves.
+func writeScalarJSON(b *strings.Builder, v any, ntz bool) error {
 	if v == nil {
 		b.WriteString("null")
 		return nil
 	}
 	if t, ok := v.(time.Time); ok {
+		if ntz {
+			var scratch [64]byte
+			b.Write(temporalfmt.AppendNTZ(scratch[:0], t))
+			return nil
+		}
 		b.WriteByte('"')
 		b.WriteString(t.String())
 		b.WriteByte('"')
@@ -638,6 +662,8 @@ func writeScalarJSON(b *strings.Builder, v any) error {
 	return nil
 }
 
+type jsonDate time.Time
+
 // scalarForJSON converts nested scalar values and map keys. TIME uses clock-only
 // text; decimals use ScanCell's exact-string path, never a lossy float64.
 func scalarForJSON(col arrow.Array, row int, loc *time.Location) (any, error) {
@@ -650,6 +676,10 @@ func scalarForJSON(col arrow.Array, row int, loc *time.Location) (any, error) {
 		return c.Value(row), nil
 	case *array.LargeString:
 		return c.Value(row), nil
+	case *array.Date32:
+		return jsonDate(c.Value(row).ToTime()), nil
+	case *array.Date64:
+		return jsonDate(c.Value(row).ToTime()), nil
 	case *array.Time32:
 		return timeOfDay(int64(c.Value(row)), c.DataType().(*arrow.Time32Type).Unit).Format("15:04:05.999999999"), nil
 	case *array.Time64:

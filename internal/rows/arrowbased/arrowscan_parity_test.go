@@ -1,6 +1,7 @@
 package arrowbased
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -9,9 +10,108 @@ import (
 	"github.com/apache/arrow-go/v18/arrow/array"
 	"github.com/apache/arrow-go/v18/arrow/decimal128"
 	"github.com/apache/arrow-go/v18/arrow/memory"
+	"github.com/stretchr/testify/require"
 
 	"github.com/databricks/databricks-sql-go/v2/internal/arrowscan"
 )
+
+func TestArrowbasedKernelNestedTemporalText(t *testing.T) {
+	zoned := &arrow.TimestampType{Unit: arrow.Microsecond, TimeZone: "UTC"}
+	zoneless := &arrow.TimestampType{Unit: arrow.Microsecond}
+	ntzText := `"2024-06-15 09:15:00.123456"`
+	tsText := `"2024-06-15 09:15:00.123456 +0000 UTC"`
+	wallClock := time.Date(2024, 6, 15, 9, 15, 0, 123456000, time.UTC)
+	ntzInput := fmt.Sprint(wallClock.UnixMicro())
+	for _, leaf := range []struct {
+		name        string
+		field       arrow.Field
+		input, want string
+	}{
+		{"ntz", arrow.Field{Type: zoneless}, ntzInput, ntzText},
+		{"ntz_whole_second", arrow.Field{Type: zoneless}, "0", `"1970-01-01 00:00:00"`},
+		{"ntz_trim_fraction", arrow.Field{Type: zoneless}, "123400", `"1970-01-01 00:00:00.1234"`},
+		{"ntz_spark_metadata", arrow.Field{Type: zoned, Metadata: arrow.NewMetadata([]string{"Spark:DataType:SqlName"}, []string{"TIMESTAMP_NTZ"})}, ntzInput, ntzText},
+		{"ntz_kernel_metadata", arrow.Field{Type: zoned, Metadata: arrow.NewMetadata([]string{"databricks.type_name"}, []string{"TIMESTAMP_NTZ"})}, ntzInput, ntzText},
+		{"timestamp", arrow.Field{Type: zoned}, ntzInput, tsText},
+		{"timestamp_metadata", arrow.Field{Type: zoneless, Metadata: arrow.NewMetadata([]string{"Spark:DataType:SqlName"}, []string{"TIMESTAMP"})}, ntzInput, tsText},
+		{"date32", arrow.Field{Type: arrow.FixedWidthTypes.Date32}, `"2026-11-26"`, `"2026-11-26"`},
+		{"date32_pre_epoch", arrow.Field{Type: arrow.FixedWidthTypes.Date32}, `"1969-12-31"`, `"1969-12-31"`},
+		{"date32_bc", arrow.Field{Type: arrow.FixedWidthTypes.Date32}, fmt.Sprint(arrow.Date32FromTime(time.Date(-2015, 1, 1, 0, 0, 0, 0, time.UTC))), `"-2015-01-01"`},
+		{"date32_five_digit", arrow.Field{Type: arrow.FixedWidthTypes.Date32}, fmt.Sprint(arrow.Date32FromTime(time.Date(10000, 1, 1, 0, 0, 0, 0, time.UTC))), `"10000-01-01"`},
+		{"date64", arrow.Field{Type: arrow.FixedWidthTypes.Date64}, `"2026-11-26"`, `"2026-11-26"`},
+		{"date64_pre_epoch", arrow.Field{Type: arrow.FixedWidthTypes.Date64}, `"1969-12-31"`, `"1969-12-31"`},
+		{"time", arrow.Field{Type: arrow.FixedWidthTypes.Time64ns}, `"09:15:00.123456789"`, `"09:15:00.123456789"`},
+	} {
+		t.Run(leaf.name, func(t *testing.T) {
+			field := leaf.field
+			field.Name = "value"
+			structType := arrow.StructOf(field)
+			keyStructType := arrow.StructOf(field, arrow.Field{Name: "date", Type: arrow.FixedWidthTypes.Date32})
+			structKeyInput := `{"value":` + leaf.input + `,"date":"1969-12-31"}`
+			structKeyWant := `{"value":` + leaf.want + `,"date":"1969-12-31"}`
+			for _, shape := range []struct {
+				name        string
+				dataType    arrow.DataType
+				input, want string
+			}{
+				{"array", arrow.ListOfField(field), "[" + leaf.input + "]", "[" + leaf.want + "]"},
+				{"struct", structType, `{"value":` + leaf.input + `}`, `{"value":` + leaf.want + `}`},
+				{"map_value", arrow.MapOfFields(arrow.Field{Type: arrow.PrimitiveTypes.Int64}, field), `[{"key":1,"value":` + leaf.input + `}]`, `{"1":` + leaf.want + `}`},
+				{"map_key", arrow.MapOfFields(field, arrow.Field{Type: arrow.PrimitiveTypes.Int64}), `[{"key":` + leaf.input + `,"value":1}]`, `{` + leaf.want + `:1}`},
+				{"array_struct", arrow.ListOf(structType), `[{"value":` + leaf.input + `}]`, `[{"value":` + leaf.want + `}]`},
+				{"map_struct_key", arrow.MapOf(keyStructType, arrow.PrimitiveTypes.Int64), `[{"key":` + structKeyInput + `,"value":1}]`, fmt.Sprintf(`{%q:1}`, structKeyWant)},
+				{"map_array_key", arrow.MapOf(arrow.ListOfField(field), arrow.PrimitiveTypes.Int64), `[{"key":[` + leaf.input + `],"value":1}]`, fmt.Sprintf(`{%q:1}`, "["+leaf.want+"]")},
+				{"null_leaf", structType, `{"value":null}`, `{"value":null}`},
+			} {
+				t.Run(shape.name, func(t *testing.T) {
+					values, _, err := array.FromJSON(memory.DefaultAllocator, shape.dataType, strings.NewReader("["+shape.input+"]"))
+					require.NoError(t, err)
+					defer values.Release()
+					for _, zone := range []string{"UTC", "America/Los_Angeles", "Asia/Tokyo"} {
+						t.Run(zone, func(t *testing.T) {
+							location, err := time.LoadLocation(zone)
+							require.NoError(t, err)
+							kernel, err := arrowscan.ScanCell(values, 0, location)
+							require.NoError(t, err)
+							results := map[string]any{"kernel": kernel}
+							if leaf.field.Type.ID() != arrow.DATE64 {
+								results["Thrift"] = renderViaArrowbased(t, values, 0, location)
+							}
+							want := strings.ReplaceAll(shape.want, strings.Trim(tsText, `"`), wallClock.In(location).String())
+							for name, got := range results {
+								t.Run(name, func(t *testing.T) { require.Equal(t, want, got) })
+							}
+						})
+					}
+				})
+			}
+		})
+	}
+}
+
+func TestArrowbasedKernelTopLevelDateUnchanged(t *testing.T) {
+	for _, dataType := range []arrow.DataType{arrow.FixedWidthTypes.Date32, arrow.FixedWidthTypes.Date64} {
+		for _, date := range []string{"2026-11-26", "1969-12-31"} {
+			for _, zone := range []string{"UTC", "America/Los_Angeles", "Asia/Tokyo"} {
+				t.Run(dataType.Name()+"/"+date+"/"+zone, func(t *testing.T) {
+					location, err := time.LoadLocation(zone)
+					require.NoError(t, err)
+					values, _, err := array.FromJSON(memory.DefaultAllocator, dataType, strings.NewReader(fmt.Sprintf(`[%q]`, date)))
+					require.NoError(t, err)
+					defer values.Release()
+					want, err := time.Parse("2006-01-02", date)
+					require.NoError(t, err)
+					kernel, err := arrowscan.ScanCell(values, 0, location)
+					require.NoError(t, err)
+					require.Equal(t, want.In(location), kernel)
+					if dataType.ID() != arrow.DATE64 {
+						require.Equal(t, want.In(location), renderViaArrowbased(t, values, 0, location))
+					}
+				})
+			}
+		}
+	}
+}
 
 // The kernel backend (internal/arrowscan) and the Thrift backend (this package)
 // each render Arrow cells to driver.Values — nested types to a JSON string — and
@@ -34,6 +134,7 @@ func renderViaArrowbased(t *testing.T, arr arrow.Array, row int, loc *time.Locat
 	if err != nil {
 		t.Fatalf("makeColumnValueContainer(%s): %v", arr.DataType(), err)
 	}
+	defer holder.Release()
 	if err := holder.SetValueArray(arr.Data()); err != nil {
 		t.Fatalf("SetValueArray(%s): %v", arr.DataType(), err)
 	}

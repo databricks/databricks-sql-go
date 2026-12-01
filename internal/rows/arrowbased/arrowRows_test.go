@@ -1176,7 +1176,7 @@ func TestArrowRowScanner(t *testing.T) {
 			[]uint8{26, 191},
 			"[1,2,3]",
 			"{\"key1\":1,\"key2\":2}",
-			"{\"Field1\":77,\"Field2\":\"2020-12-31 00:00:00 +0000 UTC\"}",
+			"{\"Field1\":77,\"Field2\":\"2020-12-31\"}",
 			"3.30",
 			time.Date(2020, 12, 31, 0, 0, 0, 0, time.UTC),
 			"100-0",
@@ -1278,9 +1278,9 @@ func TestArrowRowScanner(t *testing.T) {
 			"[\"Gr8=\",\"D/8=\",null]",
 			"[[1,2,3],[4,5,6],null]",
 			"[{\"key1\":1,\"key2\":2},{\"key3\":3,\"key4\":4},null]",
-			"[{\"Field1\":77,\"Field2\":\"2020-12-31 00:00:00 +0000 UTC\"},{\"Field1\":13,\"Field2\":\"-2020-12-31 00:00:00 +0000 UTC\"},{\"Field1\":null,\"Field2\":null}]",
+			"[{\"Field1\":77,\"Field2\":\"2020-12-31\"},{\"Field1\":13,\"Field2\":\"-2020-12-31\"},{\"Field1\":null,\"Field2\":null}]",
 			"[5.15,123.45,null]",
-			"[\"2020-12-31 00:00:00 +0000 UTC\",\"-2020-12-31 00:00:00 +0000 UTC\",null]",
+			"[\"2020-12-31\",\"-2020-12-31\",null]",
 		}
 
 		executeStatementResp := cli_service.TExecuteStatementResp{}
@@ -1312,8 +1312,8 @@ func TestArrowRowScanner(t *testing.T) {
 
 	t.Run("Retrieve values - maps", func(t *testing.T) {
 		expected := []driver.Value{
-			"{\"[1,2,3]\":{\"Field1\":77,\"Field2\":\"2020-12-31 00:00:00 +0000 UTC\"},\"[4,5,6]\":{\"Field1\":13,\"Field2\":\"2020-12-31 00:00:00 +0000 UTC\"}}",
-			"{\"{\\\"Field1\\\":77,\\\"Field2\\\":\\\"2020-12-31 00:00:00 +0000 UTC\\\"}\":[1,2,3],\"{\\\"Field1\\\":13,\\\"Field2\\\":\\\"2020-12-31 00:00:00 +0000 UTC\\\"}\":[4,5,6]}",
+			"{\"[1,2,3]\":{\"Field1\":77,\"Field2\":\"2020-12-31\"},\"[4,5,6]\":{\"Field1\":13,\"Field2\":\"2020-12-31\"}}",
+			"{\"{\\\"Field1\\\":77,\\\"Field2\\\":\\\"2020-12-31\\\"}\":[1,2,3],\"{\\\"Field1\\\":13,\\\"Field2\\\":\\\"2020-12-31\\\"}\":[4,5,6]}",
 		}
 
 		executeStatementResp := cli_service.TExecuteStatementResp{}
@@ -1391,7 +1391,7 @@ func TestArrowRowScanner(t *testing.T) {
 
 	t.Run("Retrieve values - structs", func(t *testing.T) {
 		expected := []driver.Value{
-			"{\"f1\":1,\"f2\":\"-0450-11-13 00:00:00 +0000 UTC\",\"f3\":\"-2022-08-13 14:01:01 +0000 UTC\",\"f4\":{\"5\":5,\"6\":7},\"f5\":{\"ield1\":7,\"Field2\":\"-0450-11-13 00:00:00 +0000 UTC\"}}",
+			"{\"f1\":1,\"f2\":\"-0450-11-13\",\"f3\":\"-2022-08-13 14:01:01 +0000 UTC\",\"f4\":{\"5\":5,\"6\":7},\"f5\":{\"ield1\":7,\"Field2\":\"-0450-11-13\"}}",
 		}
 
 		executeStatementResp := cli_service.TExecuteStatementResp{}
