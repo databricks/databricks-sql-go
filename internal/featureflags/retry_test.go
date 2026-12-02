@@ -25,10 +25,12 @@ func TestFetchFeatureFlagsWithRetryableClient(t *testing.T) {
 			}))
 			defer server.Close()
 			httpClient := client.RetryableClient(&config.Config{
-				Authenticator: &noop.NoopAuth{},
-				RetryMax:      4,
-				RetryWaitMin:  time.Millisecond,
-				RetryWaitMax:  time.Millisecond,
+				UserConfig: config.UserConfig{
+					Authenticator: &noop.NoopAuth{},
+					RetryMax:      4,
+					RetryWaitMin:  time.Millisecond,
+					RetryWaitMax:  time.Millisecond,
+				},
 			})
 			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 			defer cancel()

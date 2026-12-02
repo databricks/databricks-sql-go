@@ -4,6 +4,7 @@
 
 ### Driver changes
 
+- Lower the minimum supported Go version from 1.27.3 to 1.26.11. Go 1.27 users need 1.27.4 or newer for the emSign certificate distrust and November security fixes. The `go.mod` minimum accepts every Go 1.27 patch, including 1.27.0 through 1.27.3.
 - Support custom authenticators and token providers (`WithAuthenticator`, `WithTokenProvider`, `WithExternalToken`, `WithStaticToken`, `WithFederatedTokenProvider*`) on the kernel backend, called on every request as on Thrift. Federated tokens now refresh instead of being read once at connect.
 - Read buffered kernel result batches without a runtime hop, falling back to a blocking fetch when needed.
 - Honor `WithPort` and the DSN port on the kernel backend, including after automatic Reyden recovery, instead of rejecting a non-default port. IPv6 hosts need brackets, and a port the kernel rejects returns an error wrapping both `ErrInvalidKernelConfig` and `ErrNotSupportedByKernel`.
