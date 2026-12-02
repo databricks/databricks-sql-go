@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"net/url"
 	"strconv"
 	"strings"
@@ -450,11 +451,25 @@ func resolveKernelAuthContext(_ context.Context, cfg *config.Config) (kernel.Aut
 		}
 		return kernel.Auth{Mode: kernel.AuthPAT, Token: token}, nil
 	default:
-		// The kernel always connects over https; the URL matches the Thrift endpoint.
 		return kernel.Auth{
 			Mode:          kernel.AuthExternal,
 			Authenticator: a,
-			RequestURL:    fmt.Sprintf("https://%s:%d%s", cfg.Host, cfg.Port, cfg.HTTPPath),
+			RequestURL:    kernelRequestURL(cfg),
 		}, nil
 	}
+}
+
+// kernelRequestURL is the URL an external authenticator sees for each kernel
+// request: the Thrift endpoint URL (the kernel always connects over https). A
+// non-default port already written in the host wins over cfg.Port, as in the
+// kernel, so it is not appended a second time.
+func kernelRequestURL(cfg *config.Config) string {
+	host := cfg.Host
+	if h, p, err := net.SplitHostPort(host); err == nil {
+		if p != "443" {
+			return "https://" + host + cfg.HTTPPath
+		}
+		host = h
+	}
+	return fmt.Sprintf("https://%s:%d%s", host, cfg.Port, cfg.HTTPPath)
 }

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"reflect"
 	"testing"
 	"time"
@@ -258,6 +259,29 @@ func TestValidateKernelConfig(t *testing.T) {
 					}
 				}
 			})
+		}
+	})
+
+	t.Run("external authenticator RequestURL keeps a port written in the host", func(t *testing.T) {
+		for _, tc := range []struct{ host, want string }{
+			{"127.0.0.1:43337", "https://127.0.0.1:43337/sql/1.0/warehouses/abc"},
+			{"h.databricks.com:443", "https://h.databricks.com:443/sql/1.0/warehouses/abc"},
+			{"[::1]:8443", "https://[::1]:8443/sql/1.0/warehouses/abc"},
+		} {
+			c := baseKernelConfig()
+			c.AccessToken = ""
+			c.Host = tc.host
+			WithExternalToken(func() (string, error) { return "tok", nil })(c)
+			a, err := validateKernelConfig(c)
+			if err != nil {
+				t.Fatalf("host %q: %v", tc.host, err)
+			}
+			if a.RequestURL != tc.want {
+				t.Errorf("host %q: RequestURL = %q, want %q", tc.host, a.RequestURL, tc.want)
+			}
+			if _, err := url.Parse(a.RequestURL); err != nil {
+				t.Errorf("host %q: RequestURL does not parse: %v", tc.host, err)
+			}
 		}
 	})
 
