@@ -52,7 +52,7 @@ Your job:
      independent follow-up work in this PR.
 
 Repo facts you need:
-  - Go 1.27.3 `database/sql` driver; `go build ./...` has warmed the module cache on
+  - The runner uses the Go version in `go.mod`. `go build ./...` has warmed the module cache on
     the runner. This follow-up job wires **NO live-warehouse connection env**, so
     only the pure-Go **`make test`** unit suite (CGO_ENABLED=0) runs here — do NOT
     run or add the live e2e tests in `driver_e2e_test.go` (they need warehouse

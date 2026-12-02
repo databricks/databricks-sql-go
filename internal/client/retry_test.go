@@ -24,7 +24,10 @@ import (
 )
 
 func retryTestConfig(retries int) *config.Config {
-	return &config.Config{Authenticator: &noop.NoopAuth{}, RetryMax: retries}
+	return &config.Config{UserConfig: config.UserConfig{
+		Authenticator: &noop.NoopAuth{},
+		RetryMax:      retries,
+	}}
 }
 
 func TestRetryStatusAndBodyReplay(t *testing.T) {
@@ -569,7 +572,7 @@ func TestRetryWithoutAuthenticator(t *testing.T) {
 		}
 	}))
 	defer server.Close()
-	httpClient := RetryableClient(&config.Config{RetryMax: 1})
+	httpClient := RetryableClient(&config.Config{UserConfig: config.UserConfig{RetryMax: 1}})
 	retry, ok := httpClient.Transport.(*retryTransport)
 	require.True(t, ok)
 	transport, ok := retry.client.Transport.(*http.Transport)

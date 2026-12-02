@@ -19,7 +19,12 @@ func TestThriftEndpointUnchanged(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			c := &Config{Protocol: "https", Host: tc.host, Port: tc.port, HTTPPath: "/sql/1.0/warehouses/x"}
+			c := &Config{UserConfig: UserConfig{
+				Protocol: "https",
+				Host:     tc.host,
+				Port:     tc.port,
+				HTTPPath: "/sql/1.0/warehouses/x",
+			}}
 			got, err := c.ToEndpointURL()
 			if err != nil {
 				t.Fatalf("unexpected err %v", err)

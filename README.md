@@ -109,7 +109,7 @@ parameter, whether it applies to **Both**, **Thrift-only**, or **SEA-only**.
 
 ## Building
 
-Requires Go 1.27.3 or newer.
+Requires Go 1.26.11 or newer. On Go 1.27, use 1.27.4 or newer for the corresponding security fixes.
 
 The two backends differ **at build time**, not just at connect.
 
