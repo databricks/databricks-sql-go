@@ -263,14 +263,22 @@ func TestValidateKernelConfig(t *testing.T) {
 	})
 
 	t.Run("external authenticator RequestURL keeps a port written in the host", func(t *testing.T) {
-		for _, tc := range []struct{ host, want string }{
-			{"127.0.0.1:43337", "https://127.0.0.1:43337/sql/1.0/warehouses/abc"},
-			{"h.databricks.com:443", "https://h.databricks.com:443/sql/1.0/warehouses/abc"},
-			{"[::1]:8443", "https://[::1]:8443/sql/1.0/warehouses/abc"},
+		for _, tc := range []struct {
+			host string
+			port int
+			want string
+		}{
+			{"127.0.0.1:43337", 443, "https://127.0.0.1:43337/sql/1.0/warehouses/abc"},
+			{"h.databricks.com:443", 443, "https://h.databricks.com:443/sql/1.0/warehouses/abc"},
+			{"h.databricks.com:443", 8443, "https://h.databricks.com:8443/sql/1.0/warehouses/abc"},
+			{"[::1]:443", 443, "https://[::1]:443/sql/1.0/warehouses/abc"},
+			{"[::1]:443", 8443, "https://[::1]:8443/sql/1.0/warehouses/abc"},
+			{"[::1]:8443", 443, "https://[::1]:8443/sql/1.0/warehouses/abc"},
 		} {
 			c := baseKernelConfig()
 			c.AccessToken = ""
 			c.Host = tc.host
+			c.Port = tc.port
 			WithExternalToken(func() (string, error) { return "tok", nil })(c)
 			a, err := validateKernelConfig(c)
 			if err != nil {

@@ -469,7 +469,7 @@ func kernelRequestURL(cfg *config.Config) string {
 		if p != "443" {
 			return "https://" + host + cfg.HTTPPath
 		}
-		host = h
+		return "https://" + net.JoinHostPort(h, strconv.Itoa(cfg.Port)) + cfg.HTTPPath
 	}
 	return fmt.Sprintf("https://%s:%d%s", host, cfg.Port, cfg.HTTPPath)
 }
