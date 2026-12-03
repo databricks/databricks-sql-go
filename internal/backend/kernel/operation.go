@@ -126,6 +126,7 @@ func (k *KernelBackend) execute(ctx context.Context, req backend.ExecRequest) (b
 		paths.free()
 		if err != nil {
 			C.kernel_statement_close(stmt)
+			k.evictIfSessionFatal(err)
 			return &kernelOp{}, fmt.Errorf("kernel: set_volume_options: %w", toStatementError(err))
 		}
 	}
