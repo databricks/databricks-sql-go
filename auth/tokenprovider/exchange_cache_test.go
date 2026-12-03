@@ -32,6 +32,18 @@ func (p *federationTestProvider) set(token *Token) {
 	p.token = token
 }
 
+// notifiedContext signals when a waiter reaches its cancellation select.
+type notifiedContext struct {
+	context.Context
+	once    sync.Once
+	waiting chan struct{}
+}
+
+func (c *notifiedContext) Done() <-chan struct{} {
+	c.once.Do(func() { close(c.waiting) })
+	return c.Context.Done()
+}
+
 func federationJWT(t *testing.T, subject string, expiry time.Time) string {
 	t.Helper()
 	claims := jwt.MapClaims{"iss": "https://foreign.example", "sub": subject, "exp": expiry.Unix()}
@@ -87,14 +99,30 @@ func TestFederationCacheExpirySources(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			var calls atomic.Int32
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls.Add(1)
 				_ = json.NewEncoder(w).Encode(tc.body)
 			}))
 			defer server.Close()
 			subject := federationJWT(t, "subject", now.Add(3*time.Hour))
 			p := NewFederationProvider(NewStaticTokenProvider(subject), server.URL)
-			p.now = func() time.Time { return now }
-			require.True(t, tc.expiry.Equal(getFederationToken(t, p).ExpiresAt))
+			clock := now
+			p.now = func() time.Time { return clock }
+			first := getFederationToken(t, p)
+			if tc.name == "expires_in takes precedence" {
+				require.True(t, tc.expiry.Equal(first.ExpiresAt))
+			} else {
+				require.True(t, first.ExpiresAt.IsZero(), "inferred cache expiry must not change public token metadata")
+			}
+			if tc.expiry.After(now) {
+				clock = tc.expiry.Add(-federationRefreshThreshold - time.Second)
+				getFederationToken(t, p)
+				require.EqualValues(t, 1, calls.Load())
+				clock = tc.expiry.Add(-federationRefreshThreshold)
+			}
+			getFederationToken(t, p)
+			require.EqualValues(t, 2, calls.Load())
 		})
 	}
 }
@@ -145,8 +173,13 @@ func TestFederationCacheCancelledExchangeIsNotCached(t *testing.T) {
 	result := make(chan *Token, 1)
 	go func() { token, _ := p.GetToken(ctx); result <- token }()
 	<-started
+	waiterCtx := &notifiedContext{Context: context.Background(), waiting: make(chan struct{})}
+	waiterResult := make(chan *Token, 1)
+	go func() { token, _ := p.GetToken(waiterCtx); waiterResult <- token }()
+	<-waiterCtx.waiting
 	cancel()
 	require.Equal(t, subject, (<-result).AccessToken)
+	require.Equal(t, "success", (<-waiterResult).AccessToken)
 	require.Equal(t, "success", getFederationToken(t, p).AccessToken)
 	require.EqualValues(t, 2, calls.Load())
 }
@@ -192,7 +225,9 @@ func TestFederationCacheConcurrentCoalescing(t *testing.T) {
 				results <- err.Error()
 				return
 			}
-			results <- token.AccessToken
+			value := token.AccessToken
+			token.AccessToken = "mutated"
+			results <- value
 		}()
 	}
 	<-started

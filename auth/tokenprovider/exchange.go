@@ -27,12 +27,19 @@ type federationCache struct {
 	fallback      bool
 	retryAt       time.Time
 	subjectExpiry time.Time
+	expiresAt     time.Time
 }
 
 type exchangeFlight struct {
-	done     chan struct{}
-	token    *Token
-	fallback bool
+	done      chan struct{}
+	token     *Token
+	fallback  bool
+	cancelled bool
+}
+
+type exchangeResult struct {
+	token     *Token
+	expiresAt time.Time
 }
 
 // FederationProvider wraps another token provider and automatically handles token exchange
@@ -78,6 +85,7 @@ func NewFederationProviderWithClientID(baseProvider TokenProvider, databricksHos
 
 // GetToken gets token from base provider and exchanges if needed
 func (p *FederationProvider) GetToken(ctx context.Context) (*Token, error) {
+retry:
 	// Check if context is already cancelled
 	if err := ctx.Err(); err != nil {
 		return nil, fmt.Errorf("federation provider: context cancelled: %w", err)
@@ -121,6 +129,11 @@ func (p *FederationProvider) GetToken(ctx context.Context) (*Token, error) {
 		case <-ctx.Done():
 			return nil, fmt.Errorf("federation provider: context cancelled: %w", ctx.Err())
 		case <-flight.done:
+			if flight.cancelled {
+				// The leader's cancellation must not make other callers fall back.
+				// Re-fetch the subject as it may have changed while we waited.
+				goto retry
+			}
 			if flight.fallback {
 				return baseToken, nil
 			}
@@ -133,21 +146,25 @@ func (p *FederationProvider) GetToken(ctx context.Context) (*Token, error) {
 	p.mu.Unlock()
 
 	logger.Debug().Msgf("federation provider: attempting token exchange for %s", p.baseProvider.Name())
-	token, err := p.tryTokenExchange(ctx, subject)
+	result, err := p.tryTokenExchange(ctx, subject)
 	fallback := err != nil
+	var token *Token
+	var expiresAt time.Time
 	if fallback {
 		logger.Warn().Err(err).Msg("federation provider: token exchange failed, using original token")
 	} else {
+		token, expiresAt = result.token, result.expiresAt
 		logger.Debug().Msg("federation provider: token exchange successful")
 	}
 
 	p.mu.Lock()
-	flight.token, flight.fallback = token, fallback
+	flight.token, flight.fallback = cloneFederationToken(token), fallback
+	flight.cancelled = fallback && ctx.Err() != nil
 	if p.activeFlight == flight && p.currentSubject == subject {
 		p.activeFlight = nil
 		// A caller's cancellation should not suppress another caller's exchange.
 		if ctx.Err() == nil {
-			entry := &federationCache{subject: subject, token: cloneFederationToken(token), fallback: fallback}
+			entry := &federationCache{subject: subject, token: cloneFederationToken(token), fallback: fallback, expiresAt: expiresAt}
 			if fallback {
 				entry.retryAt = p.now().Add(fallbackRetryInterval)
 				entry.subjectExpiry = subjectExpiry(baseToken)
@@ -180,7 +197,7 @@ func (p *FederationProvider) cacheValid(subject *Token) bool {
 		}
 		return expiry.IsZero() || now.Before(expiry.Add(-federationRefreshThreshold))
 	}
-	return now.Before(p.cache.token.ExpiresAt.Add(-federationRefreshThreshold))
+	return now.Before(p.cache.expiresAt.Add(-federationRefreshThreshold))
 }
 
 func cloneFederationToken(token *Token) *Token {
@@ -246,7 +263,7 @@ func (p *FederationProvider) needsTokenExchange(tokenString string) bool {
 }
 
 // tryTokenExchange attempts to exchange the token with Databricks
-func (p *FederationProvider) tryTokenExchange(ctx context.Context, subjectToken string) (*Token, error) {
+func (p *FederationProvider) tryTokenExchange(ctx context.Context, subjectToken string) (*exchangeResult, error) {
 	// Build exchange URL - add scheme if not present
 	exchangeURL := p.databricksHost
 	if !strings.HasPrefix(exchangeURL, "http://") && !strings.HasPrefix(exchangeURL, "https://") {
@@ -332,15 +349,21 @@ func (p *FederationProvider) tryTokenExchange(ctx context.Context, subjectToken 
 		Scopes:      strings.Fields(tokenResp.Scope),
 	}
 
+	// Preserve the public Token's existing expiry semantics. The inferred JWT
+	// and default lifetimes are used only to decide when to refresh the cache.
+	var expiresAt time.Time
 	if tokenResp.ExpiresIn != nil {
-		token.ExpiresAt = p.now().Add(time.Duration(*tokenResp.ExpiresIn) * time.Second)
+		expiresAt = p.now().Add(time.Duration(*tokenResp.ExpiresIn) * time.Second)
+		if *tokenResp.ExpiresIn > 0 {
+			token.ExpiresAt = expiresAt
+		}
 	} else if expiry := jwtExpiry(tokenResp.AccessToken); !expiry.IsZero() {
-		token.ExpiresAt = expiry
+		expiresAt = expiry
 	} else {
-		token.ExpiresAt = p.now().Add(defaultExchangedTokenTTL)
+		expiresAt = p.now().Add(defaultExchangedTokenTTL)
 	}
 
-	return token, nil
+	return &exchangeResult{token: token, expiresAt: expiresAt}, nil
 }
 
 // isSameHost compares two URLs to see if they have the same host
