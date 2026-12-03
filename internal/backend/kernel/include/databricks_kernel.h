@@ -191,6 +191,18 @@ typedef struct KernelError {
  */
 bool kernel_get_last_error(KernelError* out);
 
+/*
+ * Details of the last error recorded on the calling thread. Strings are NULL
+ * when absent and valid until the next kernel call on that thread.
+ * - `_code`: string code such as `VOLUME_PATH_NOT_ALLOWED`.
+ * - `_local_os_error`: OS error number behind a local file error (errno, or
+ *   a Windows error code on Windows), or 0.
+ * - `_local_path`: local path of a local file error.
+ */
+const char* kernel_get_last_error_code(void);
+int32_t kernel_get_last_error_local_os_error(void);
+const char* kernel_get_last_error_local_path(void);
+
 /* ─── Opaque handles ──────────────────────────────────────────────────
  *
  * All handles are owned heap allocations on the Rust side; the C side
@@ -387,7 +399,9 @@ KernelStatusCode kernel_session_config_set_sea_response_compression_enabled(
 /* Configure the total timeout for one HTTP request, from connection start
  * through response-body completion. A separate 30s connection timeout also
  * applies, so connection establishment is bounded by the shorter limit.
- * `request_timeout_ms == 0` keeps the kernel default (120s). */
+ * `request_timeout_ms == 0` keeps the kernel default (120s). For Volume file
+ * transfers it is an idle limit: a transfer fails after this long without
+ * progress. */
 KernelStatusCode kernel_session_config_set_request_timeout(KernelSessionConfig* config,
                                                            uint64_t request_timeout_ms);
 
@@ -628,10 +642,8 @@ KernelStatusCode kernel_session_config_set_u2m_token_cache_config(KernelSessionC
  *
  * Counterpart to kernel_session_config_set_session_conf: that one carries
  * SERVER session confs (ANSI_MODE, TIMEZONE, ...) to the SEA wire; this one
- * sets CLIENT-SIDE knobs that tune how the kernel fetches, buffers, and
- * post-processes results and are NEVER sent to the server. The two channels
- * are deliberately separate (conflating them is what made a client flag
- * masquerade as a rejected server conf).
+ * configures how the kernel requests, fetches, buffers, and post-processes
+ * results. These keys are kept out of the server session configuration.
  *
  * Key/value (rather than one typed setter per knob) so the signature never
  * changes as new result knobs are added, and so a host that already has DSN
@@ -642,6 +654,9 @@ KernelStatusCode kernel_session_config_set_u2m_token_cache_config(KernelSessionC
  * Recognised keys (case-insensitive):
  * - "cloudfetch_enabled" = "true"|"false" — false serves every result
  *   through paged inline delivery without cloud-storage downloads.
+ * - "lz4_compression_enabled" = "true"|"false", for LZ4 compression
+ *   for Arrow results. Sets the session default; defaults to "true".
+ *   The C ABI has no per-statement compression setter.
  * - "cloudfetch_link_prefetch_window" = positive integer.
  * - "cloudfetch_max_chunks_in_memory" = positive integer (bounds peak RSS;
  *   values above the kernel ceiling of 256 are clamped with a warning).
@@ -803,6 +818,21 @@ KernelStatusCode kernel_statement_set_query_tags(kernel_statement_t* stmt,
                                                  const char* query_tags);
 
 /*
+ * Set the Volume transfer options for later executions of `stmt`. With them,
+ * executing a Volume PUT, GET or REMOVE also runs its file transfer, and the
+ * execution fails if the transfer does. `allowed_paths_json`: JSON array of
+ * local directories a transfer may use; the local path, with symlinks
+ * resolved, must be inside one of them. NULL clears the options, so a Volume
+ * statement returns its instruction row without transferring.
+ * `remove_not_found_is_success`: report success when REMOVE targets a missing
+ * object. The options survive kernel_statement_set_sql. This API takes no upload
+ * bytes, so `PUT '__input_stream__'` fails.
+ */
+KernelStatusCode kernel_statement_set_volume_options(kernel_statement_t* stmt,
+                                                     const char* allowed_paths_json,
+                                                     bool remove_not_found_is_success);
+
+/*
  * Wait-for-result execution without an overall client polling deadline.
  * On success, release `*out` with
  * `kernel_executed_statement_close`.
@@ -959,6 +989,10 @@ KernelStatusCode kernel_executed_statement_get_result_stream(kernel_executed_sta
  */
 int64_t kernel_executed_statement_num_modified_rows(const kernel_executed_statement_t* exec);
 
+/* Whether the server marked the statement as a Volume PUT, GET or REMOVE. */
+KernelStatusCode kernel_executed_statement_is_volume_operation(
+    const kernel_executed_statement_t* exec, bool* out);
+
 /*
  * Server statement (query) id of a successfully executed statement, as a
  * NUL-terminated C string — the success-path counterpart to the query id on
@@ -988,9 +1022,17 @@ KernelStatusCode kernel_executed_async_statement_status(
  * state returns KernelStatusCode_InvalidArgument rather than blocking (v0
  * collapses invalid-state into that code). This is single-consumption:
  * a second successful take is rejected. Close the stream with
- * kernel_result_stream_close. */
+ * kernel_result_stream_close. For a statement the server marks as a Volume
+ * PUT, GET or REMOVE, it runs the file transfer before returning. */
 KernelStatusCode kernel_executed_async_statement_get_result_stream(
     kernel_executed_async_statement_t* exec, kernel_result_stream_t** out);
+
+/* Whether the last status poll reported success for a statement the server
+ * marks as a Volume PUT, GET or REMOVE. False before that poll and once the
+ * result stream is taken. Returns KernelStatusCode_InvalidStatementHandle
+ * after the parent statement is re-executed or closed. */
+KernelStatusCode kernel_executed_async_statement_is_volume_operation(
+    const kernel_executed_async_statement_t* exec, bool* out);
 
 /* Most recently observed DML count, or -1 when unavailable. */
 int64_t kernel_executed_async_statement_num_modified_rows(
@@ -1067,6 +1109,10 @@ KernelStatusCode kernel_result_stream_canceller_cancel(
     kernel_result_stream_canceller_t* canceller);
 KernelStatusCode kernel_result_stream_canceller_free(
     kernel_result_stream_canceller_t* canceller);
+
+/* Whether the server marked this result as a Volume PUT, GET or REMOVE. */
+KernelStatusCode kernel_result_stream_is_volume_operation(const kernel_result_stream_t* stream,
+                                                          bool* out);
 
 /* ─── Metadata ────────────────────────────────────────────────────────
  *
