@@ -482,9 +482,10 @@ KernelStatusCode kernel_init_logging_callback(const char* level,
  * override.
  */
 
-/* Route traffic through an HTTP/HTTPS proxy. `url` is required (e.g.
- * "http://proxy.corp:8080"); `username` / `password` / `bypass_hosts`
- * (comma-separated) are optional — pass NULL to omit. */
+/* Route traffic through an HTTP/HTTPS or SOCKS proxy. `url` is required
+ * (e.g. "http://proxy.corp:8080" or "socks5h://proxy.corp:1080"; schemes
+ * http, https, socks4, socks4a, socks5, socks5h); `username` / `password` /
+ * `bypass_hosts` (comma-separated) are optional — pass NULL to omit. */
 KernelStatusCode kernel_session_config_set_proxy(KernelSessionConfig* config, const char* url,
                                                  const char* username, const char* password,
                                                  const char* bypass_hosts);

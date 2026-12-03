@@ -765,28 +765,33 @@ func WithKernelSkipHostnameVerify() ConnOption {
 // misplaced BypassHosts) compile cleanly and fail only at runtime with wrong proxy
 // credentials.
 type KernelProxy struct {
-	// URL is the proxy URL (e.g. "http://proxy.internal:3128"). Required; empty is a
-	// no-op, leaving the environment-derived proxy (if any) in effect.
+	// URL is the proxy URL (e.g. "http://proxy.internal:3128" or
+	// "socks5h://proxy.internal:1080"). Required; empty is a no-op, leaving the
+	// environment-derived proxy (if any) in effect. It is passed to the kernel
+	// verbatim: http, https, socks4, socks4a, socks5 and socks5h are accepted;
+	// socks4/socks5 resolve the target host locally and socks4a/socks5h at the proxy.
 	URL string
-	// Username / Password are optional out-of-band basic-auth credentials, supplied
-	// here rather than embedded in the URL userinfo. Empty means unset.
+	// Username / Password are optional out-of-band proxy credentials (basic auth for
+	// an HTTP proxy, RFC 1929 for SOCKS5), supplied here rather than embedded in the
+	// URL userinfo. Empty means unset.
 	Username string
 	Password string
-	// BypassHosts is an optional comma-separated no-proxy host list. NO_PROXY is
-	// consumed during environment resolution and not forwarded to the kernel, so this
-	// is the only way to give the kernel a structured bypass list. Empty means unset.
+	// BypassHosts is an optional comma-separated no-proxy host list, passed to the
+	// kernel verbatim. It replaces the environment path's bypass list, which the driver
+	// translates from NO_PROXY. Empty means unset.
 	BypassHosts string
 }
 
-// WithKernelProxy configures an explicit HTTP proxy for the kernel backend, with
-// optional out-of-band basic-auth credentials and a comma-separated bypass
-// (no-proxy) host list. It overrides the HTTP(S)_PROXY / NO_PROXY environment the
-// kernel path otherwise mirrors from the Thrift path.
+// WithKernelProxy configures an explicit HTTP or SOCKS proxy for the kernel backend, with
+// optional out-of-band credentials (basic auth for an HTTP proxy, RFC 1929 for SOCKS5)
+// and a comma-separated bypass (no-proxy) host list. It overrides the HTTP(S)_PROXY /
+// NO_PROXY environment the kernel path otherwise mirrors from the Thrift path.
 //
-// Use this instead of the proxy environment when you need the "advanced" fields
-// the env-var path can't express: a structured bypass list (NO_PROXY is consumed
-// during environment resolution, not forwarded to the kernel) or basic-auth
-// credentials supplied out of band rather than embedded in the URL userinfo.
+// Use this instead of the proxy environment when you need what the env-var path
+// can't express: a bypass list in the kernel's own matching rules, passed verbatim
+// (the env path translates NO_PROXY into that list, approximating Go's rules for
+// hosts other than the warehouse), or credentials supplied out of band rather than
+// embedded in the URL userinfo.
 // KernelProxy.Username / Password / BypassHosts may be empty (passed to the kernel
 // as NULL, i.e. unset). An empty KernelProxy.URL is a no-op — the environment-derived
 // proxy, if any, stays in effect. A malformed URL is rejected at connect

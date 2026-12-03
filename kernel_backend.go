@@ -37,7 +37,9 @@ func newKernelBackend(ctx context.Context, cfg *config.Config) (backend.Backend,
 	// HTTP(S)_PROXY / NO_PROXY environment for the kernel. resolveKernelProxy is
 	// pure Go (untagged, in kernel_config.go) with its own unit coverage, so it
 	// (and proxyForEndpoint) resolve here rather than in buildKernelConfig.
-	resolveKernelProxy(cfg, &kc)
+	if err := resolveKernelProxy(cfg, &kc); err != nil {
+		return nil, err
+	}
 	return kernel.New(kc), nil
 }
 
