@@ -65,17 +65,18 @@ type Config struct {
 	TLSClientKeyPEM       []byte
 	TLSSkipHostnameVerify bool
 
-	// ProxyURL configures an HTTP proxy. It is either resolved for this endpoint
-	// from the same HTTP(S)_PROXY / NO_PROXY environment the Thrift path uses
-	// (NO_PROXY applied during resolution), or set explicitly via WithKernelProxy.
-	// Empty leaves the kernel on a direct connection.
+	// ProxyURL configures an HTTP or SOCKS proxy for every kernel destination. It
+	// is either resolved from the same HTTP(S)_PROXY / NO_PROXY environment the
+	// Thrift path uses, or set explicitly via WithKernelProxy. Empty leaves proxy
+	// selection to the kernel's own environment handling.
 	//
-	// ProxyUsername / ProxyPassword are out-of-band basic-auth credentials (an
-	// alternative to embedding them in ProxyURL's userinfo). ProxyBypassHosts is
-	// a comma-separated no-proxy list honored kernel-side. All three are only
-	// meaningful with an explicit WithKernelProxy — the env-var path folds
-	// credentials into the URL and consumes NO_PROXY during resolution, so it
-	// leaves these empty. Empty fields are passed as NULL (kernel default).
+	// ProxyUsername / ProxyPassword are out-of-band proxy credentials (an
+	// alternative to embedding them in ProxyURL's userinfo); only WithKernelProxy
+	// sets them, since the env-var path keeps credentials in the URL.
+	// ProxyBypassHosts is a comma-separated no-proxy list honored kernel-side:
+	// WithKernelProxy's list, or on the env-var path NO_PROXY translated to the
+	// kernel's matching rules (plus loopback, and the warehouse when NO_PROXY
+	// bypasses it). Empty fields are passed as NULL (kernel default).
 	ProxyURL         string
 	ProxyUsername    string
 	ProxyPassword    string

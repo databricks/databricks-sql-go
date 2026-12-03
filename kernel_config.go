@@ -371,21 +371,29 @@ func kernelRetryConfig(cfg *config.Config) *kernel.RetryConfig {
 // resolveKernelProxy fills the kernel Config's proxy fields. An explicit
 // WithKernelProxy (KernelExperimental.ProxyURL non-empty) wins verbatim,
 // including its out-of-band credentials and bypass list; otherwise the
-// endpoint's environment-derived proxy URL is used (with no credentials or
-// bypass list — the env path folds credentials into the URL userinfo and
-// consumes NO_PROXY during resolution, per Go's proxy-env convention). Kept
-// untagged here (like buildKernelConfig) so the explicit-over-env precedence is
-// asserted under CGO_ENABLED=0 (see TestResolveKernelProxy); newKernelBackend
+// environment proxy is used for every kernel destination, with NO_PROXY
+// translated into the kernel's bypass list (see proxyForEndpointFunc). The env
+// path carries no separate credentials: they stay in the URL userinfo. An env
+// socks4/socks4a proxy that the warehouse selects returns ErrInvalidKernelConfig
+// (see kernelEnvProxyURL).
+// Kept untagged here (like buildKernelConfig) so the explicit-over-env precedence
+// is asserted under CGO_ENABLED=0 (see TestResolveKernelProxy); newKernelBackend
 // calls it after buildKernelConfig so it stays a thin assembler.
-func resolveKernelProxy(cfg *config.Config, kc *kernel.Config) {
+func resolveKernelProxy(cfg *config.Config, kc *kernel.Config) error {
 	if ke := cfg.KernelExperimental; ke != nil && ke.ProxyURL != "" {
 		kc.ProxyURL = ke.ProxyURL
 		kc.ProxyUsername = ke.ProxyUsername
 		kc.ProxyPassword = ke.ProxyPassword
 		kc.ProxyBypassHosts = ke.ProxyBypassHosts
-		return
+		return nil
 	}
-	kc.ProxyURL = proxyForEndpoint(cfg)
+	proxyURL, bypassHosts, err := proxyForEndpoint(cfg)
+	if err != nil {
+		return err
+	}
+	kc.ProxyURL = proxyURL
+	kc.ProxyBypassHosts = bypassHosts
+	return nil
 }
 
 // resolveKernelAuth picks the kernel auth form from the config. The kernel backend
