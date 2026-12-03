@@ -66,12 +66,14 @@ Notes for the SEA/kernel backend:
   Thrift authenticator sees), and the `Authorization` and extra headers it sets are sent.
   `User-Agent`, `Content-Type`, `Content-Length`, `Host`, `Transfer-Encoding`,
   `Connection` and `x-databricks-org-id` are ignored, and a value with CR, LF or NUL fails
-  the request. The request context is `context.Background()`.
+  the request. The request context is `context.Background()`, so caller cancellation and
+  context values do not reach the provider ([kernel issue #537](https://github.com/databricks/databricks-sql-kernel/issues/537)).
 - Token federation is done by the driver's own wrapper, as on Thrift (an exchange per
   request, no cache); the kernel's own federation exchange does not run for these modes.
-- An authenticator error fails the request at once with the error's message; Thrift retries
-  it under `WithRetries`. The connection and its session stay usable. The kernel also calls the authenticator once before its first
-  request at connect.
+- An authenticator error fails the request at once; Thrift retries it under `WithRetries`.
+  The kernel preserves the error identity when its message matches exactly, but a concurrent
+  or earlier failure with the same text can be mistaken for it. The connection and its session
+  stay usable. The kernel also calls the authenticator once before its first request at connect.
 - **U2M** is interactive: on a cache miss, connecting launches the browser to complete the
   login. Use PAT or M2M for headless connects (they need no browser).
 - On the kernel path U2M always uses the in-house `databricks-sql-connector` OAuth app and

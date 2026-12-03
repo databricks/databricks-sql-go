@@ -215,13 +215,15 @@ func TestExternalAuthNoExtraRequests(t *testing.T) {
 func TestExternalAuthErrorAtOpen(t *testing.T) {
 	s := newAuthServer(t)
 	var calls atomic.Int32
+	sentinel := errors.New("ddf-authenticator-broken")
 	k := s.backend(func(*http.Request) error {
 		calls.Add(1)
-		return errors.New("ddf-authenticator-broken")
+		return sentinel
 	})
 	k.cfg.Retry = nil // the kernel's default retry policy: a provider error is still not retried
 	err := k.OpenSession(context.Background())
 	require.ErrorContains(t, err, "ddf-authenticator-broken")
+	require.ErrorIs(t, err, sentinel)
 	require.Equal(t, int32(1), calls.Load(), "fail fast: one call, no retry (Thrift retried 3x)")
 	require.Empty(t, s.requests(), "nothing sent without a credential")
 }
@@ -233,10 +235,11 @@ func TestExternalAuthErrorMidSession(t *testing.T) {
 	s := newAuthServer(t)
 	var calls atomic.Int32
 	var fail atomic.Bool
+	sentinel := errors.New("ddf-mid-session-failure")
 	k := s.backend(func(r *http.Request) error {
 		calls.Add(1)
 		if fail.Load() {
-			return errors.New("ddf-mid-session-failure")
+			return sentinel
 		}
 		r.Header.Set("Authorization", "Bearer ok")
 		return nil
@@ -249,6 +252,7 @@ func TestExternalAuthErrorMidSession(t *testing.T) {
 	before, sent := calls.Load(), len(s.requests())
 	err := runStatement(t, k, context.Background(), "SELECT 1")
 	require.ErrorContains(t, err, "ddf-mid-session-failure")
+	require.ErrorIs(t, err, sentinel)
 	require.Equal(t, before+1, calls.Load(), "fail fast: one call, no retry loop")
 	require.Equal(t, sent, len(s.requests()), "nothing sent with a missing credential")
 	require.True(t, k.SessionValid(), "a local provider failure must not evict the session")

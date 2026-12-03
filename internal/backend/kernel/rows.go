@@ -108,7 +108,7 @@ func newKernelRows(ctx context.Context, op *kernelOp, stream *C.kernel_result_st
 	}); err != nil {
 		op.backend.evictIfSessionFatal(err)
 		r.Close()
-		return nil, fmt.Errorf("kernel: get_schema: %w", toStatementError(err))
+		return nil, fmt.Errorf("kernel: get_schema: %w", op.backend.external.wrapProviderFailure(toStatementError(err)))
 	}
 	sch, err := cdata.ImportCArrowSchema((*cdata.CArrowSchema)(unsafe.Pointer(&csch)))
 	if err != nil {
@@ -314,7 +314,7 @@ func (r *kernelRows) nextBatch() error {
 		return C.kernel_result_stream_next_batch(r.stream, &carr, &csch)
 	}); err != nil {
 		r.op.backend.evictIfSessionFatal(err)
-		return fmt.Errorf("kernel: next_batch: %w", toStatementError(err))
+		return fmt.Errorf("kernel: next_batch: %w", r.op.backend.external.wrapProviderFailure(toStatementError(err)))
 	}
 	if probePending {
 		return io.ErrNoProgress

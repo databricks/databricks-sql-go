@@ -96,6 +96,7 @@ var kernelSessionSeq atomic.Uint64
 // which may briefly outlive a client-timeout return while its cancel RPC ends.
 type KernelBackend struct {
 	cfg       Config
+	external  *externalAuth
 	session   *C.kernel_session_t
 	sessionID string
 	valid     bool
@@ -346,7 +347,7 @@ func (k *KernelBackend) OpenSession(ctx context.Context) error {
 	err := call(func() C.KernelStatusCode { return C.kernel_session_open(cfg, &sess) })
 	consumed = true
 	if err != nil {
-		return fmt.Errorf("kernel: session_open: %w", toConnError(err))
+		return fmt.Errorf("kernel: session_open: %w", k.external.wrapProviderFailure(toConnError(err)))
 	}
 	k.session = sess
 	k.valid = true
@@ -673,7 +674,8 @@ func (k *KernelBackend) setAuth(cfg *C.KernelSessionConfig) error {
 			return fmt.Errorf("kernel: set_u2m_token_cache_config: %w", toConnError(err))
 		}
 	case AuthExternal:
-		if err := setAuthExternal(cfg, k.cfg.Auth.Authenticator, k.cfg.Auth.RequestURL); err != nil {
+		k.external = &externalAuth{authr: k.cfg.Auth.Authenticator, url: k.cfg.Auth.RequestURL}
+		if err := setAuthExternal(cfg, k.external); err != nil {
 			return fmt.Errorf("kernel: set_auth_external: %w", toConnError(err))
 		}
 	default: // AuthPAT
@@ -888,7 +890,7 @@ func (k *KernelBackend) CloseSession(ctx context.Context) error {
 	err := call(func() C.KernelStatusCode { return C.kernel_session_close(k.session) })
 	k.session = nil
 	k.valid = false
-	return toConnError(err)
+	return k.external.wrapProviderFailure(toConnError(err))
 }
 
 // SessionValid backs conn.IsValid → pool eviction. No I/O; inspects state

@@ -151,12 +151,31 @@ func isSessionFatal(ke *KernelError) bool {
 	}
 }
 
-// isLocalProviderFailure reports whether an Unauthenticated error came from the
-// kernel's custom credentials provider bridge (the callback failed or returned
-// headers the kernel rejects) rather than from the server: the kernel names the
-// provider in the message, and no HTTP response was received.
+// isLocalProviderFailure reports whether the kernel's custom provider bridge
+// failed before receiving an HTTP response. The text match depends on the kernel's
+// "Custom credentials provider failed: ...", "Custom credentials provider returned
+// an invalid header name ...", and "Custom credentials provider returned an invalid
+// value for header ..." messages (src/auth/external.rs). The exact failed-message
+// format is also used by wrapProviderFailure. TestKernelCustomProviderFailureKeepsPooledSession
+// guards the eviction coupling when the kernel pin changes.
 func isLocalProviderFailure(ke *KernelError) bool {
 	return ke.HTTPStatus == 0 && strings.Contains(strings.ToLower(ke.Message), "custom credentials provider")
+}
+
+// wrapProviderFailure restores the original error only for the exact callback
+// failure message emitted by the kernel. A concurrent or earlier failure with the
+// same text can still attach the wrong error: the C callback has no request identity.
+func wrapProviderFailure(err, providerErr error) error {
+	var ke *KernelError
+	if providerErr == nil || !errors.As(err, &ke) || ke.Code != statusUnauthenticated || !isLocalProviderFailure(ke) {
+		return err
+	}
+	const prefix = "Custom credentials provider failed: "
+	message := providerErr.Error()
+	if message == "" || ke.Message != prefix+message {
+		return err
+	}
+	return fmt.Errorf("%w: %w", err, providerErr)
 }
 
 // isUserFault reports whether a status code is a user/query fault (a bad SQL

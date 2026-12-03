@@ -23,7 +23,9 @@ import "C"
 
 import (
 	"fmt"
+	"net/http"
 	"runtime/cgo"
+	"sync/atomic"
 	"unsafe"
 
 	"github.com/databricks/databricks-sql-go/v2/auth"
@@ -32,17 +34,40 @@ import (
 // externalAuth is what the kernel's per-request auth callback reaches through
 // its user_data: the driver authenticator and the URL of the throwaway request.
 type externalAuth struct {
-	authr auth.Authenticator
-	url   string
+	authr   auth.Authenticator
+	url     string
+	lastErr atomic.Pointer[authError]
 }
 
-// setAuthExternal registers authr as the session's credentials callback. The
+type authError struct{ err error }
+
+// Authenticate records only failures from the authenticator, not header validation
+// failures. Callbacks for a statement and a detached cancel can run concurrently.
+func (e *externalAuth) Authenticate(req *http.Request) error {
+	err := e.authr.Authenticate(req)
+	if err != nil {
+		e.lastErr.Store(&authError{err: err})
+	}
+	return err
+}
+
+func (e *externalAuth) wrapProviderFailure(err error) error {
+	if e == nil {
+		return err
+	}
+	if last := e.lastErr.Load(); last != nil {
+		return wrapProviderFailure(err, last.err)
+	}
+	return err
+}
+
+// setAuthExternal registers ext as the session's credentials callback. The
 // cgo.Handle lives in C memory (never in a C pointer slot itself); the kernel's
 // release callback deletes it and frees that memory exactly once, after the
 // session is closed or the config is freed. If the setter fails, the kernel
 // does not call release, so this function cleans up instead.
-func setAuthExternal(cfg *C.KernelSessionConfig, authr auth.Authenticator, url string) error {
-	h := cgo.NewHandle(&externalAuth{authr: authr, url: url})
+func setAuthExternal(cfg *C.KernelSessionConfig, ext *externalAuth) error {
+	h := cgo.NewHandle(ext)
 	slot := (*C.uintptr_t)(C.malloc(C.size_t(unsafe.Sizeof(C.uintptr_t(0)))))
 	*slot = C.uintptr_t(h)
 	err := call(func() C.KernelStatusCode {
@@ -66,7 +91,7 @@ func kernelAuthHeadersTrampoline(userData unsafe.Pointer, headers *C.KernelAuthH
 		}
 	}()
 	ext := cgo.Handle(*(*C.uintptr_t)(userData)).Value().(*externalAuth)
-	pairs, err := externalHeaders(ext.authr, ext.url)
+	pairs, err := externalHeaders(ext, ext.url)
 	if err != nil {
 		setAuthHeadersError(headers, err.Error())
 		return 1

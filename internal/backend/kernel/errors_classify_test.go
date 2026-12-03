@@ -112,6 +112,36 @@ func TestIsSessionFatalCustomProviderFailure(t *testing.T) {
 	}
 }
 
+func TestWrapProviderFailure(t *testing.T) {
+	tests := []struct {
+		name, stored, message string
+		code                  int
+		httpStatus            uint16
+		want                  bool
+	}{
+		{"exact", "token expired", "Custom credentials provider failed: token expired", statusUnauthenticated, 0, true},
+		{"substring", "token", "Custom credentials provider failed: token expired", statusUnauthenticated, 0, false},
+		{"empty", "", "Custom credentials provider failed: ", statusUnauthenticated, 0, false},
+		{"extra context", "token", "Custom credentials provider failed: token (extra context)", statusUnauthenticated, 0, false},
+		{"wrong prefix", "token", "other: Custom credentials provider failed: token", statusUnauthenticated, 0, false},
+		{"HTTP response", "token", "Custom credentials provider failed: token", statusUnauthenticated, 401, false},
+		{"wrong code", "token", "Custom credentials provider failed: token", statusNetworkError, 0, false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			original := errors.New(tc.stored)
+			ke := &KernelError{Code: tc.code, Message: tc.message, HTTPStatus: tc.httpStatus}
+			got := wrapProviderFailure(ke, original)
+			if errors.Is(got, original) != tc.want {
+				t.Fatalf("errors.Is(%v, original) = %v, want %v", got, !tc.want, tc.want)
+			}
+			if !errors.Is(got, ke) {
+				t.Fatalf("lost kernel error: %v", got)
+			}
+		})
+	}
+}
+
 func TestIsSessionFatalNotFound(t *testing.T) {
 	cases := []struct {
 		name string

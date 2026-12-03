@@ -223,13 +223,13 @@ func (k *KernelBackend) execute(ctx context.Context, req backend.ExecRequest) (b
 		if ctx.Err() != nil {
 			klogCtx(ctx, "Execute failed under cancelled ctx: kernelErr=%v ctxErr=%v", execErr, ctx.Err())
 			op.close()
-			return op, fmt.Errorf("kernel: execute cancelled: %w (kernel error: %w)", ctx.Err(), toStatementError(execErr))
+			return op, fmt.Errorf("kernel: execute cancelled: %w (kernel error: %w)", ctx.Err(), k.external.wrapProviderFailure(toStatementError(execErr)))
 		}
 		klogCtx(ctx, "Execute failed: %v", execErr)
 		// We still return the PLAIN error (toStatementError, never ErrBadConn), so the
 		// conn is discarded without database/sql re-running the statement.
 		op.close()
-		return op, fmt.Errorf("kernel: execute: %w", toStatementError(execErr))
+		return op, fmt.Errorf("kernel: execute: %w", k.external.wrapProviderFailure(toStatementError(execErr)))
 	}
 	op.exec = exec
 	// Capture the modified-row count and server query id now, while exec is live —
@@ -381,7 +381,7 @@ func (o *kernelOp) Results(ctx context.Context, callbacks *dbsqlrows.TelemetryCa
 		// leaking the statement / executed handle (and its server operation).
 		o.backend.evictIfSessionFatal(err)
 		o.close()
-		return nil, fmt.Errorf("kernel: get_result_stream: %w", toStatementError(err))
+		return nil, fmt.Errorf("kernel: get_result_stream: %w", o.backend.external.wrapProviderFailure(toStatementError(err)))
 	}
 	return newKernelRows(ctx, o, stream, callbacks)
 }
