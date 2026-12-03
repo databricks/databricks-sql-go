@@ -8,11 +8,32 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/databricks/databricks-sql-go/v2/logger"
 	"github.com/golang-jwt/jwt/v5"
 )
+
+const (
+	federationRefreshThreshold = 5 * time.Minute
+	fallbackRetryInterval      = 5 * time.Minute
+	defaultExchangedTokenTTL   = time.Hour
+)
+
+type federationCache struct {
+	subject       string
+	token         *Token
+	fallback      bool
+	retryAt       time.Time
+	subjectExpiry time.Time
+}
+
+type exchangeFlight struct {
+	done     chan struct{}
+	token    *Token
+	fallback bool
+}
 
 // FederationProvider wraps another token provider and automatically handles token exchange
 type FederationProvider struct {
@@ -22,6 +43,13 @@ type FederationProvider struct {
 	httpClient     *http.Client
 	// Settings for token exchange
 	returnOriginalTokenIfAuthenticated bool
+
+	mu             sync.Mutex
+	currentSubject string
+	cache          *federationCache
+	flights        map[string]*exchangeFlight
+	activeFlight   *exchangeFlight
+	now            func() time.Time
 }
 
 // NewFederationProvider creates a federation provider that wraps another provider
@@ -32,6 +60,7 @@ func NewFederationProvider(baseProvider TokenProvider, databricksHost string) *F
 		databricksHost:                     databricksHost,
 		httpClient:                         &http.Client{Timeout: 30 * time.Second},
 		returnOriginalTokenIfAuthenticated: true,
+		now:                                time.Now,
 	}
 }
 
@@ -43,6 +72,7 @@ func NewFederationProviderWithClientID(baseProvider TokenProvider, databricksHos
 		clientID:                           clientID,
 		httpClient:                         &http.Client{Timeout: 30 * time.Second},
 		returnOriginalTokenIfAuthenticated: true,
+		now:                                time.Now,
 	}
 }
 
@@ -59,23 +89,133 @@ func (p *FederationProvider) GetToken(ctx context.Context) (*Token, error) {
 		return nil, fmt.Errorf("federation provider: failed to get base token: %w", err)
 	}
 
-	// Check if token is a JWT and needs exchange
-	if p.needsTokenExchange(baseToken.AccessToken) {
-		logger.Debug().Msgf("federation provider: attempting token exchange for %s", p.baseProvider.Name())
-
-		// Try token exchange
-		exchangedToken, err := p.tryTokenExchange(ctx, baseToken.AccessToken)
-		if err != nil {
-			logger.Warn().Err(err).Msg("federation provider: token exchange failed, using original token")
-			return baseToken, nil // Fall back to original token
+	subject := baseToken.AccessToken
+	needsExchange := p.needsTokenExchange(subject)
+	p.mu.Lock()
+	if p.currentSubject != subject {
+		p.currentSubject = subject
+		p.cache = nil
+		p.activeFlight = nil
+	}
+	if !needsExchange {
+		p.mu.Unlock()
+		return baseToken, nil
+	}
+	if p.cache != nil && p.cache.subject == subject && p.cacheValid(baseToken) {
+		cached := p.cache
+		if cached.fallback {
+			p.mu.Unlock()
+			return baseToken, nil
 		}
+		token := cloneFederationToken(cached.token)
+		p.mu.Unlock()
+		return token, nil
+	}
+	if p.flights == nil {
+		p.flights = make(map[string]*exchangeFlight)
+	}
+	if flight := p.flights[subject]; flight != nil {
+		p.activeFlight = flight
+		p.mu.Unlock()
+		select {
+		case <-ctx.Done():
+			return nil, fmt.Errorf("federation provider: context cancelled: %w", ctx.Err())
+		case <-flight.done:
+			if flight.fallback {
+				return baseToken, nil
+			}
+			return cloneFederationToken(flight.token), nil
+		}
+	}
+	flight := &exchangeFlight{done: make(chan struct{})}
+	p.flights[subject] = flight
+	p.activeFlight = flight
+	p.mu.Unlock()
 
+	logger.Debug().Msgf("federation provider: attempting token exchange for %s", p.baseProvider.Name())
+	token, err := p.tryTokenExchange(ctx, subject)
+	fallback := err != nil
+	if fallback {
+		logger.Warn().Err(err).Msg("federation provider: token exchange failed, using original token")
+	} else {
 		logger.Debug().Msg("federation provider: token exchange successful")
-		return exchangedToken, nil
 	}
 
-	// Use original token
-	return baseToken, nil
+	p.mu.Lock()
+	flight.token, flight.fallback = token, fallback
+	if p.activeFlight == flight && p.currentSubject == subject {
+		p.activeFlight = nil
+		// A caller's cancellation should not suppress another caller's exchange.
+		if ctx.Err() == nil {
+			entry := &federationCache{subject: subject, token: cloneFederationToken(token), fallback: fallback}
+			if fallback {
+				entry.retryAt = p.now().Add(fallbackRetryInterval)
+				entry.subjectExpiry = subjectExpiry(baseToken)
+			}
+			p.cache = entry
+		}
+	}
+	if p.flights[subject] == flight {
+		delete(p.flights, subject)
+	}
+	close(flight.done)
+	p.mu.Unlock()
+	if fallback {
+		return baseToken, nil
+	}
+	return token, nil
+}
+
+// cacheValid is called with p.mu held. Fallbacks are bounded by both the retry
+// interval and the subject's expiry; successful exchanges use their own expiry.
+func (p *FederationProvider) cacheValid(subject *Token) bool {
+	now := p.now()
+	if p.cache.fallback {
+		if !now.Before(p.cache.retryAt) {
+			return false
+		}
+		expiry := p.cache.subjectExpiry
+		if current := subjectExpiry(subject); !current.IsZero() && (expiry.IsZero() || current.Before(expiry)) {
+			expiry = current
+		}
+		return expiry.IsZero() || now.Before(expiry.Add(-federationRefreshThreshold))
+	}
+	return now.Before(p.cache.token.ExpiresAt.Add(-federationRefreshThreshold))
+}
+
+func cloneFederationToken(token *Token) *Token {
+	if token == nil {
+		return nil
+	}
+	copy := *token
+	copy.Scopes = append([]string(nil), token.Scopes...)
+	return &copy
+}
+
+// JWT claims are parsed without signature verification only to select a cache
+// lifetime. The server remains responsible for token validation.
+func jwtExpiry(tokenString string) time.Time {
+	token, _, err := new(jwt.Parser).ParseUnverified(tokenString, jwt.MapClaims{})
+	if err != nil {
+		return time.Time{}
+	}
+	claims, ok := token.Claims.(jwt.MapClaims)
+	if !ok {
+		return time.Time{}
+	}
+	expiry, err := claims.GetExpirationTime()
+	if err != nil || expiry == nil {
+		return time.Time{}
+	}
+	return expiry.Time
+}
+
+func subjectExpiry(token *Token) time.Time {
+	expiry := token.ExpiresAt
+	if jwtTime := jwtExpiry(token.AccessToken); !jwtTime.IsZero() && (expiry.IsZero() || jwtTime.Before(expiry)) {
+		return jwtTime
+	}
+	return expiry
 }
 
 // needsTokenExchange determines if a token needs exchange by checking if it's from a different issuer
@@ -166,7 +306,7 @@ func (p *FederationProvider) tryTokenExchange(ctx context.Context, subjectToken 
 	var tokenResp struct {
 		AccessToken string `json:"access_token"`
 		TokenType   string `json:"token_type"`
-		ExpiresIn   int    `json:"expires_in"`
+		ExpiresIn   *int   `json:"expires_in"`
 		Scope       string `json:"scope"`
 	}
 
@@ -182,8 +322,8 @@ func (p *FederationProvider) tryTokenExchange(ctx context.Context, subjectToken 
 		logger.Debug().Msg("token exchange: token_type not specified, defaulting to Bearer")
 		tokenResp.TokenType = "Bearer"
 	}
-	if tokenResp.ExpiresIn < 0 {
-		return nil, fmt.Errorf("token exchange returned invalid expires_in: %d", tokenResp.ExpiresIn)
+	if tokenResp.ExpiresIn != nil && *tokenResp.ExpiresIn < 0 {
+		return nil, fmt.Errorf("token exchange returned invalid expires_in: %d", *tokenResp.ExpiresIn)
 	}
 
 	token := &Token{
@@ -192,8 +332,12 @@ func (p *FederationProvider) tryTokenExchange(ctx context.Context, subjectToken 
 		Scopes:      strings.Fields(tokenResp.Scope),
 	}
 
-	if tokenResp.ExpiresIn > 0 {
-		token.ExpiresAt = time.Now().Add(time.Duration(tokenResp.ExpiresIn) * time.Second)
+	if tokenResp.ExpiresIn != nil {
+		token.ExpiresAt = p.now().Add(time.Duration(*tokenResp.ExpiresIn) * time.Second)
+	} else if expiry := jwtExpiry(tokenResp.AccessToken); !expiry.IsZero() {
+		token.ExpiresAt = expiry
+	} else {
+		token.ExpiresAt = p.now().Add(defaultExchangedTokenTTL)
 	}
 
 	return token, nil
