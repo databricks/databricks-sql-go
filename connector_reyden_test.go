@@ -328,6 +328,60 @@ func TestReydenPreCheck(t *testing.T) {
 	})
 }
 
+// reydenCountingTransport verifies that kernel construction does not invoke the caller's transport.
+type reydenCountingTransport struct{ calls int }
+
+func (rt *reydenCountingTransport) RoundTrip(*http.Request) (*http.Response, error) {
+	rt.calls++
+	return nil, errors.New("unexpected transport request")
+}
+
+func TestReydenWithTransportRejection(t *testing.T) {
+	for _, cached := range []bool{false, true} {
+		name := "KP001 recovery"
+		if cached {
+			name = "cached Reyden pre-check"
+		}
+		t.Run(name, func(t *testing.T) {
+			defer warehouse_cache.ClearCache()
+			tt := NewTestReydenFallback()
+			if cached {
+				warehouse_cache.MarkReyden(tt.host, tt.warehouseID)
+			}
+			thriftCalled, kernelCalled := false, false
+			kernelBackend := &fakeKernelBackend{}
+			conn := tt.makeConnector(
+				func(ctx context.Context, cfg *config.Config, client *http.Client) (backend.Backend, error) {
+					thriftCalled = true
+					return &fakeThriftBackend{openSessionErr: dbsqlerrint.NewReydenThriftUnsupportedError(
+						"Lakehouse/RT is not supported for Thrift protocol")}, nil
+				},
+				func(ctx context.Context, cfg *config.Config) (backend.Backend, error) {
+					kernelCalled = true
+					if _, err := validateKernelConfigContext(ctx, cfg); err != nil {
+						return nil, err
+					}
+					return kernelBackend, nil
+				},
+			)
+			transport := &reydenCountingTransport{}
+			WithTransport(transport)(conn.cfg)
+			be, _, err := conn.openSessionWithReydenFallback(context.Background())
+			require.Error(t, err)
+			assert.ErrorIs(t, err, dbsqlerr.ErrNotSupportedByKernel)
+			assert.Equal(t, !cached, errors.Is(err, dbsqlerr.ErrReydenThriftUnsupported))
+			assert.Contains(t, err.Error(), "WithTransport")
+			assert.Contains(t, err.Error(), "WithKernel* TLS and proxy options")
+			assert.Contains(t, err.Error(), "warehouses that accept Thrift")
+			assert.Equal(t, !cached, thriftCalled)
+			assert.True(t, kernelCalled)
+			assert.Nil(t, be)
+			assert.False(t, kernelBackend.SessionValid())
+			assert.Zero(t, transport.calls)
+		})
+	}
+}
+
 func TestReydenCacheMarking(t *testing.T) {
 	t.Run("Rejection marks warehouse in cache", func(t *testing.T) {
 		defer warehouse_cache.ClearCache()

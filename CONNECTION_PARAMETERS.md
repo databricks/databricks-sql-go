@@ -201,8 +201,9 @@ chunks, not bytes, and do not include consumer or application buffers.
 | `WithKernelSkipHostnameVerify()` | ❌ | ✅ | Skip **only** the hostname check while keeping chain validation (finer-grained than `WithSkipTLSHostVerify`). Rejected on Thrift. |
 
 The `WithTransport` rejection is deliberate — a Go transport can't cross the C ABI into the
-kernel's Rust HTTP stack. The dedicated kernel TLS knobs cover what a custom transport is
-used for:
+kernel's Rust HTTP stack. `WithTransport` cannot be used with Reyden warehouses, which require the
+kernel; use the `WithKernel*` TLS and proxy options instead. The dedicated kernel TLS knobs cover
+what a custom transport is used for:
 
 | Reason for a custom `WithTransport` | Kernel option |
 |---|---|

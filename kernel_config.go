@@ -86,7 +86,8 @@ func validateKernelConfigContext(ctx context.Context, cfg *config.Config) (kerne
 	// a wholesale custom Transport is unsupported.)
 	if cfg.Transport != nil {
 		return kernel.Auth{}, fmt.Errorf("databricks: a custom WithTransport (RoundTripper) is %w "+
-			"(the kernel uses its own HTTP stack); use the default (Thrift) backend", dbsqlerr.ErrNotSupportedByKernel)
+			"(the kernel uses its own HTTP stack); use WithKernel* TLS and proxy options, "+
+			"or use the Thrift backend for warehouses that accept Thrift", dbsqlerr.ErrNotSupportedByKernel)
 	}
 	// Auth: resolve the kernel auth form (PAT / OAuth M2M / U2M) off cfg.Authenticator,
 	// the single source of truth. resolveKernelAuth rejects unsupported authenticators
