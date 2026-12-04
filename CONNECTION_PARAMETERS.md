@@ -65,8 +65,10 @@ Notes for the SEA/kernel backend:
   Thrift endpoint URL, not the kernel request's own method and path (the same request a
   Thrift authenticator sees), and the `Authorization` and extra headers it sets are sent.
   `User-Agent`, `Content-Type`, `Content-Length`, `Host`, `Transfer-Encoding`,
-  `Connection` and `x-databricks-org-id` are ignored, and a value with CR, LF or NUL fails
-  the request. The request context is `context.Background()`, so caller cancellation and
+  `Connection`, `Accept-Encoding`, `x-databricks-org-id`,
+  `x-databricks-metadata-operation-type`, `x-databricks-sea-can-run-fully-sync` and
+  `x-databricks-require-thrift-native-metadata` are ignored. A value with CR, LF or NUL
+  fails the request. The request context is `context.Background()`, so caller cancellation and
   context values do not reach the provider ([kernel issue #537](https://github.com/databricks/databricks-sql-kernel/issues/537)).
 - Token federation is done by the driver's own wrapper, as on Thrift (an exchange per
   request, no cache); the kernel's own federation exchange does not run for these modes.
