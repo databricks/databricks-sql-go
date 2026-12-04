@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -226,6 +227,74 @@ func TestKernelQueryContextReachesAuthenticator(t *testing.T) {
 				t.Fatal("authenticator did not see the query context")
 			}
 		})
+	}
+}
+
+func TestKernelQueryCancellationClosesStatement(t *testing.T) {
+	ca, caKey, caPEM := makeMTLSTestCA(t)
+	serverCert := makeMTLSTestLeaf(t, ca, caKey, "127.0.0.1", net.ParseIP("127.0.0.1"))
+	cancelled := make(chan struct{})
+	closed := make(chan struct{})
+	var cancelOnce, closeOnce sync.Once
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/sessions"):
+			_, _ = io.WriteString(w, `{"session_id":"cancel-session"}`)
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/statements"):
+			_, _ = io.WriteString(w, `{"statement_id":"s","status":{"state":"RUNNING"}}`)
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/statements/s/cancel"):
+			cancelOnce.Do(func() { close(cancelled) })
+			_, _ = io.WriteString(w, `{}`)
+		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/statements/s"):
+			select {
+			case <-cancelled:
+				_, _ = io.WriteString(w, `{"statement_id":"s","status":{"state":"CANCELED"}}`)
+			case <-r.Context().Done():
+			case <-time.After(3 * time.Second):
+				_, _ = io.WriteString(w, `{"statement_id":"s","status":{"state":"RUNNING"}}`)
+			}
+		case r.Method == http.MethodDelete && strings.HasSuffix(r.URL.Path, "/statements/s"):
+			closeOnce.Do(func() { close(closed) })
+			_, _ = io.WriteString(w, `{}`)
+		case r.Method == http.MethodDelete:
+			_, _ = io.WriteString(w, `{}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	srv.TLS = &tls.Config{Certificates: []tls.Certificate{serverCert.tlsCert}, MinVersion: tls.VersionTLS12}
+	srv.StartTLS()
+	defer srv.Close()
+	provider := kernelContextAuthenticator(func(r *http.Request) error {
+		if err := r.Context().Err(); err != nil {
+			return err
+		}
+		r.Header.Set("Authorization", "Bearer test")
+		return nil
+	})
+	connector, err := NewConnector(WithServerHostname(srv.Listener.Addr().String()),
+		WithHTTPPath("/sql/1.0/warehouses/hermetic"), WithAuthenticator(provider),
+		WithUseKernel(true), WithRetries(-1, 0, 0), WithKernelTrustedCerts(caPEM))
+	require.NoError(t, err)
+	db := sql.OpenDB(connector)
+	defer db.Close()
+	conn, err := db.Conn(context.Background())
+	require.NoError(t, err)
+	defer conn.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+	defer cancel()
+	_, err = conn.QueryContext(ctx, "SELECT SLOW")
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	select {
+	case <-cancelled:
+	case <-time.After(time.Second):
+		t.Fatal("cancel request did not reach the server")
+	}
+	select {
+	case <-closed:
+	case <-time.After(2 * time.Second):
+		t.Fatal("statement close did not reach the server")
 	}
 }
 

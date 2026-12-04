@@ -150,6 +150,23 @@ func TestWrapProviderFailure(t *testing.T) {
 	}
 }
 
+type testProviderError struct{}
+
+func (*testProviderError) Error() string { return "typed provider failure" }
+
+func TestWrapProviderFailurePreservesProviderAs(t *testing.T) {
+	provider := &testProviderError{}
+	ke := &KernelError{Code: statusUnauthenticated, Message: "Custom credentials provider failed: " + provider.Error()}
+	got := wrapProviderFailure(ke, provider)
+	var typed *testProviderError
+	if !errors.As(got, &typed) || typed != provider {
+		t.Fatalf("lost typed provider error: %v", got)
+	}
+	if !errors.Is(got, provider) {
+		t.Fatalf("lost provider identity: %v", got)
+	}
+}
+
 func TestWrapProviderFailureDoesNotExposeProviderBadConn(t *testing.T) {
 	for _, provider := range []error{driver.ErrBadConn, fmt.Errorf("provider: %w", driver.ErrBadConn)} {
 		ke := &KernelError{Code: statusUnauthenticated, Message: "Custom credentials provider failed: " + provider.Error()}
