@@ -268,6 +268,8 @@ func TestValidateKernelConfig(t *testing.T) {
 			port int
 			want string
 		}{
+			{"::1", 8443, "https://[::1]:8443/sql/1.0/warehouses/abc"},
+			{"[::1]", 8443, "https://[::1]:8443/sql/1.0/warehouses/abc"},
 			{"127.0.0.1:43337", 443, "https://127.0.0.1:43337/sql/1.0/warehouses/abc"},
 			{"h.databricks.com:443", 443, "https://h.databricks.com:443/sql/1.0/warehouses/abc"},
 			{"h.databricks.com:443", 8443, "https://h.databricks.com:8443/sql/1.0/warehouses/abc"},

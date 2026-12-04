@@ -479,5 +479,10 @@ func kernelRequestURL(cfg *config.Config) string {
 		}
 		return "https://" + net.JoinHostPort(h, strconv.Itoa(cfg.Port)) + cfg.HTTPPath
 	}
-	return fmt.Sprintf("https://%s:%d%s", host, cfg.Port, cfg.HTTPPath)
+	// WithServerHostname may supply a bracketed IPv6 literal without a port;
+	// JoinHostPort adds its own brackets, so remove the existing pair first.
+	if strings.HasPrefix(host, "[") && strings.HasSuffix(host, "]") {
+		host = host[1 : len(host)-1]
+	}
+	return "https://" + net.JoinHostPort(host, strconv.Itoa(cfg.Port)) + cfg.HTTPPath
 }

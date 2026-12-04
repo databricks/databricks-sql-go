@@ -4,6 +4,7 @@ import (
 	"database/sql/driver"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 
 	dbsqlerr "github.com/databricks/databricks-sql-go/v2/errors"
@@ -137,6 +138,13 @@ func TestWrapProviderFailure(t *testing.T) {
 			}
 			if !errors.Is(got, ke) {
 				t.Fatalf("lost kernel error: %v", got)
+			}
+			var gotKernel *KernelError
+			if !errors.As(got, &gotKernel) || gotKernel != ke {
+				t.Fatalf("errors.As lost kernel error: %v", got)
+			}
+			if tc.want && strings.Count(got.Error(), tc.stored) != 1 {
+				t.Errorf("provider message should appear once: %v", got)
 			}
 		})
 	}

@@ -162,6 +162,11 @@ func isLocalProviderFailure(ke *KernelError) bool {
 	return ke.HTTPStatus == 0 && strings.Contains(strings.ToLower(ke.Message), "custom credentials provider")
 }
 
+type providerFailure struct{ kernel, provider error }
+
+func (e *providerFailure) Error() string   { return e.kernel.Error() }
+func (e *providerFailure) Unwrap() []error { return []error{e.kernel, e.provider} }
+
 // wrapProviderFailure restores the original error only for the exact callback
 // failure message emitted by the kernel. A concurrent or earlier failure with the
 // same text can still attach the wrong error: the C callback has no request identity.
@@ -175,7 +180,7 @@ func wrapProviderFailure(err, providerErr error) error {
 	if message == "" || ke.Message != prefix+message {
 		return err
 	}
-	return fmt.Errorf("%w: %w", err, providerErr)
+	return &providerFailure{kernel: err, provider: providerErr}
 }
 
 // isUserFault reports whether a status code is a user/query fault (a bad SQL
