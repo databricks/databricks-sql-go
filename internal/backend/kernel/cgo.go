@@ -132,8 +132,28 @@ func initKernelLogging() {
 // observe the wrong thread's buffer. LockOSThread pins the goroutine to its OS
 // thread across the call and its error read, closing that window.
 func call(fn func() C.KernelStatusCode) error {
+	return callWithContextID(0, fn)
+}
+
+// callWithContext pins the thread while the kernel snapshots the ID and while
+// lastError reads its thread-local buffer. A late callback sees no registered
+// context after this function returns, rather than another call's context.
+func callWithContext(ctx context.Context, fn func() C.KernelStatusCode) error {
+	if ctx == nil {
+		return callWithContextID(0, fn)
+	}
+	id := registerCallContext(ctx)
+	defer removeCallContext(id)
+	return callWithContextID(id, fn)
+}
+
+func callWithContextID(id uint64, fn func() C.KernelStatusCode) error {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
+	if id != 0 {
+		C.kernel_set_call_context(C.uint64_t(id))
+		defer C.kernel_set_call_context(0)
+	}
 	st := fn()
 	if st == C.KernelStatusCode_Success {
 		return nil
@@ -141,14 +161,23 @@ func call(fn func() C.KernelStatusCode) error {
 	return lastError(st)
 }
 
+func detachedCallContext(ctx context.Context) context.Context {
+	if ctx == nil {
+		return context.Background()
+	}
+	return context.WithoutCancel(ctx)
+}
+
 // fireCancel dispatches a server-side cancel and reports whether the RPC was
 // actually sent. The kernel returns dispatched=false while no server statement
 // id has been observed yet (the window before the execute POST returns), and
 // true once the cancel RPC goes out — which is the watcher's cue to stop
 // re-firing.
-func fireCancel(canceller *C.kernel_statement_canceller_t) bool {
+func fireCancel(ctx context.Context, canceller *C.kernel_statement_canceller_t) bool {
 	var dispatched C.bool
-	C.kernel_statement_canceller_cancel(canceller, &dispatched)
+	_ = callWithContext(context.WithoutCancel(ctx), func() C.KernelStatusCode {
+		return C.kernel_statement_canceller_cancel(canceller, &dispatched)
+	})
 	return bool(dispatched)
 }
 

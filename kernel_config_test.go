@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"reflect"
 	"testing"
 	"time"
@@ -18,8 +19,8 @@ import (
 )
 
 // nonPATAuth stands in for any non-PAT, non-OAuth authenticator (token-provider /
-// external / static) — the kernel backend must reject it. It implements neither
-// kernel.M2MCredentialsProvider nor kernel.U2MCredentialsProvider.
+// external / static) — the kernel backend routes it through the External bridge. It
+// implements neither kernel.M2MCredentialsProvider nor kernel.U2MCredentialsProvider.
 type nonPATAuth struct{}
 
 func (nonPATAuth) Authenticate(*http.Request) error { return nil }
@@ -203,47 +204,94 @@ func TestValidateKernelConfig(t *testing.T) {
 		}
 	})
 
-	t.Run("federated provider supplies PAT auth", func(t *testing.T) {
-		providerErr := errors.New("provider failure")
+	t.Run("provider APIs resolve to the per-request External bridge", func(t *testing.T) {
+		// Each provider API routes its authenticator to the kernel unchanged; nothing
+		// is resolved at connect (no one-time token snapshot), so the provider is only
+		// called by the kernel, once per request.
 		for _, tc := range []struct {
-			name, token, clientID string
-			providerErr           error
+			name  string
+			apply func(c *config.Config, getToken func() (string, error))
 		}{
-			{"account-wide", "subject-token", "", nil},
-			{"SP-wide", "subject-token", "federation-client", nil},
-			{"provider error", "", "", providerErr},
-			{"empty token", "", "", nil},
+			{"WithAuthenticator(custom)", func(c *config.Config, getToken func() (string, error)) {
+				WithAuthenticator(tokenprovider.NewAuthenticator(tokenprovider.NewExternalTokenProvider(getToken)))(c)
+			}},
+			{"WithTokenProvider", func(c *config.Config, getToken func() (string, error)) {
+				WithTokenProvider(tokenprovider.NewExternalTokenProvider(getToken))(c)
+			}},
+			{"WithExternalToken", func(c *config.Config, getToken func() (string, error)) { WithExternalToken(getToken)(c) }},
+			{"WithFederatedTokenProvider", func(c *config.Config, getToken func() (string, error)) {
+				WithFederatedTokenProvider(tokenprovider.NewExternalTokenProvider(getToken))(c)
+			}},
+			{"WithFederatedTokenProviderAndClientID", func(c *config.Config, getToken func() (string, error)) {
+				WithFederatedTokenProviderAndClientID(tokenprovider.NewExternalTokenProvider(getToken), "federation-client")(c)
+			}},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				c := baseKernelConfig()
 				c.AccessToken = ""
 				calls := 0
-				provider := tokenprovider.NewExternalTokenProvider(func() (string, error) {
+				tc.apply(c, func() (string, error) {
 					calls++
-					return tc.token, tc.providerErr
+					return fmt.Sprintf("tok-%d", calls), nil
 				})
-				if tc.clientID == "" {
-					WithFederatedTokenProvider(provider)(c)
-				} else {
-					WithFederatedTokenProviderAndClientID(provider, tc.clientID)(c)
-				}
 				a, err := validateKernelConfig(c)
-				if tc.token == "" {
-					if err == nil || tc.providerErr != nil && !errors.Is(err, tc.providerErr) {
-						t.Fatalf("error = %v, want provider error %v", err, tc.providerErr)
-					}
-					return
-				}
 				if err != nil {
-					t.Fatalf("federated provider should validate, got %v", err)
+					t.Fatalf("provider API should validate on the kernel path, got %v", err)
 				}
-				if a.Mode != kernel.AuthPAT || a.Token != tc.token || a.ClientID != tc.clientID {
-					t.Errorf("auth = %+v, want PAT token=%q clientID=%q", a, tc.token, tc.clientID)
+				if a.Mode != kernel.AuthExternal || a.Authenticator != c.Authenticator {
+					t.Fatalf("auth = %+v, want External carrying cfg.Authenticator", a)
 				}
-				if calls != 1 {
-					t.Errorf("validateKernelConfig resolved the provider: calls = %d, want 1", calls)
+				if want := "https://h.databricks.com:443/sql/1.0/warehouses/abc"; a.RequestURL != want {
+					t.Errorf("RequestURL = %q, want %q", a.RequestURL, want)
+				}
+				if calls != 0 {
+					t.Errorf("validateKernelConfig called the provider %d times, want 0 (no connect-time snapshot)", calls)
+				}
+				// The authenticator the kernel calls yields a fresh token each time
+				// (non-JWT tokens are never exchanged by the federation wrapper).
+				for want := 1; want <= 2; want++ {
+					req, _ := http.NewRequest(http.MethodPost, a.RequestURL, nil)
+					if err := a.Authenticator.Authenticate(req); err != nil {
+						t.Fatalf("Authenticate: %v", err)
+					}
+					if got := req.Header.Get("Authorization"); got != fmt.Sprintf("Bearer tok-%d", want) {
+						t.Errorf("Authorization = %q, want Bearer tok-%d", got, want)
+					}
 				}
 			})
+		}
+	})
+
+	t.Run("external authenticator RequestURL keeps a port written in the host", func(t *testing.T) {
+		for _, tc := range []struct {
+			host string
+			port int
+			want string
+		}{
+			{"::1", 8443, "https://[::1]:8443/sql/1.0/warehouses/abc"},
+			{"[::1]", 8443, "https://[::1]:8443/sql/1.0/warehouses/abc"},
+			{"127.0.0.1:43337", 443, "https://127.0.0.1:43337/sql/1.0/warehouses/abc"},
+			{"h.databricks.com:443", 443, "https://h.databricks.com:443/sql/1.0/warehouses/abc"},
+			{"h.databricks.com:443", 8443, "https://h.databricks.com:8443/sql/1.0/warehouses/abc"},
+			{"[::1]:443", 443, "https://[::1]:443/sql/1.0/warehouses/abc"},
+			{"[::1]:443", 8443, "https://[::1]:8443/sql/1.0/warehouses/abc"},
+			{"[::1]:8443", 443, "https://[::1]:8443/sql/1.0/warehouses/abc"},
+		} {
+			c := baseKernelConfig()
+			c.AccessToken = ""
+			c.Host = tc.host
+			c.Port = tc.port
+			WithExternalToken(func() (string, error) { return "tok", nil })(c)
+			a, err := validateKernelConfig(c)
+			if err != nil {
+				t.Fatalf("host %q: %v", tc.host, err)
+			}
+			if a.RequestURL != tc.want {
+				t.Errorf("host %q: RequestURL = %q, want %q", tc.host, a.RequestURL, tc.want)
+			}
+			if _, err := url.Parse(a.RequestURL); err != nil {
+				t.Errorf("host %q: RequestURL does not parse: %v", tc.host, err)
+			}
 		}
 	})
 
@@ -277,19 +325,16 @@ func TestValidateKernelConfig(t *testing.T) {
 		}
 	})
 
-	t.Run("non-PAT/non-OAuth authenticator rejected", func(t *testing.T) {
+	t.Run("non-PAT/non-OAuth authenticator resolves to External", func(t *testing.T) {
 		c := baseKernelConfig()
 		c.AccessToken = ""
 		c.Authenticator = nonPATAuth{}
-		_, err := validateKernelConfig(c)
-		if err == nil {
-			t.Fatal("expected an error for a custom token-provider/external/static authenticator")
+		a, err := validateKernelConfig(c)
+		if err != nil {
+			t.Fatalf("a custom authenticator should validate, got %v", err)
 		}
-		// An unsupported authenticator is a "kernel can't honor this" rejection, so it
-		// must wrap ErrNotSupportedByKernel like every other unsupported option — the
-		// contract doc.go advertises for programmatic fallback via errors.Is.
-		if !errors.Is(err, dbsqlerr.ErrNotSupportedByKernel) {
-			t.Errorf("unsupported-auth rejection should wrap ErrNotSupportedByKernel, got %v", err)
+		if a.Mode != kernel.AuthExternal || a.Authenticator != c.Authenticator {
+			t.Errorf("auth = %+v, want External carrying the custom authenticator", a)
 		}
 	})
 

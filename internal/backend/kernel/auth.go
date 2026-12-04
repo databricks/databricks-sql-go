@@ -6,13 +6,23 @@ package kernel
 // resolves an Auth from the config; OpenSession (tagged) maps it to the kernel's
 // set_auth_* C setters.
 
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"strings"
+
+	"github.com/databricks/databricks-sql-go/v2/auth"
+)
+
 // AuthMode selects which kernel auth form OpenSession applies.
 type AuthMode int
 
 const (
-	AuthPAT AuthMode = iota // personal access token
-	AuthM2M                 // OAuth client-credentials (client id + secret)
-	AuthU2M                 // OAuth user-to-machine (browser/PKCE; kernel-owned flow)
+	AuthPAT      AuthMode = iota // personal access token
+	AuthM2M                      // OAuth client-credentials (client id + secret)
+	AuthU2M                      // OAuth user-to-machine (browser/PKCE; kernel-owned flow)
+	AuthExternal                 // driver authenticator, called on every kernel request
 )
 
 // Auth is the resolved auth descriptor for a kernel connection. Only the fields
@@ -36,6 +46,33 @@ type Auth struct {
 	ClientSecret string   // M2M
 	Scopes       []string // M2M — the authenticator's scopes; U2M — fixed offline_access + sql (cloud-agnostic); nil → kernel default
 	RedirectPort uint16   // U2M — no user option today; 0 → kernel default port (8030)
+	// External: the authenticator and the URL of the throwaway request it
+	// authenticates once per kernel request (the C callback carries no URL).
+	Authenticator auth.Authenticator
+	RequestURL    string
+}
+
+// externalHeaders runs authr on a throwaway POST to url, as the Thrift transport
+// does for each HTTP request, and returns every header it set. A NUL byte is
+// rejected here because C strings would silently truncate at it.
+func externalHeaders(ctx context.Context, authr auth.Authenticator, url string) ([][2]string, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, nil)
+	if err != nil {
+		return nil, err
+	}
+	if err := authr.Authenticate(req); err != nil {
+		return nil, err
+	}
+	var headers [][2]string
+	for name, values := range req.Header {
+		for _, value := range values {
+			if strings.ContainsRune(name, 0) || strings.ContainsRune(value, 0) {
+				return nil, fmt.Errorf("databricks: the authenticator set header %q with a NUL byte", name)
+			}
+			headers = append(headers, [2]string{name, value})
+		}
+	}
+	return headers, nil
 }
 
 // M2MCredentialsProvider is implemented by the OAuth M2M authenticator to expose

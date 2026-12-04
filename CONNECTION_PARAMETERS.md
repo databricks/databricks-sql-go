@@ -54,18 +54,30 @@ wire. They are listed under [Kernel client-result confs](#kernel-client-result-c
 | Personal access token (PAT) | `token:<t>@…`, or `accessToken=` / `authType=Pat` | `WithAccessToken` | ✅ | ✅ |
 | OAuth machine-to-machine (M2M) | `clientID=` (or `clientId=`) + `clientSecret=` / `authType=OauthM2M` | `WithClientCredentials` | ✅ | ✅ |
 | OAuth user-to-machine (U2M) | `authType=OauthU2M` | `WithAuthenticator` (u2m) | ✅ | ✅ |
-| Custom / external / static token provider | — | `WithTokenProvider`, `WithExternalToken`, `WithStaticToken` | ✅ | ❌ |
-| Custom authenticator | — | `WithAuthenticator(custom)` | ✅ | ❌ |
+| Custom / external / static token provider | — | `WithTokenProvider`, `WithExternalToken`, `WithStaticToken` | ✅ | ✅ |
+| Custom authenticator | — | `WithAuthenticator(custom)` | ✅ | ✅ |
 | Federated token provider | — | `WithFederatedTokenProvider`, `WithFederatedTokenProviderAndClientID` | ✅ | ✅ |
 
 Notes for the SEA/kernel backend:
 
-- The kernel snapshots one federated-provider token during setup;
-  `WithFederatedTokenProviderAndClientID` also forwards the SP-wide client ID. Expired
-  tokens require a new connection.
-- `WithAuthenticator` is kernel-compatible only when its concrete authenticator is
-  one of the supported PAT, M2M, or U2M implementations. An arbitrary custom
-  `auth.Authenticator` is supported on Thrift and rejected on the kernel path.
+- A custom authenticator, token provider or federated token provider runs on every
+  kernel HTTP request, as on Thrift: `Authenticate` gets a fresh `POST` request for the
+  Thrift endpoint URL, not the kernel request's own method and path (the same request a
+  Thrift authenticator sees), and the `Authorization` and extra headers it sets are sent.
+  `User-Agent`, `Content-Type`, `Content-Length`, `Host`, `Transfer-Encoding`,
+  `Connection`, `Accept-Encoding`, `x-databricks-org-id`,
+  `x-databricks-metadata-operation-type`, `x-databricks-sea-can-run-fully-sync` and
+  `x-databricks-require-thrift-native-metadata` are ignored. A value with CR, LF or NUL
+  fails the request. The caller's context and deadline reach the provider for the request;
+  cancel requests retain context values but detach cancellation, as do result fetches.
+  Kernel-initiated or late callbacks may use a background context. A provider that ignores
+  its context cannot be interrupted by the driver.
+- Token federation is done by the driver's own wrapper, as on Thrift (an exchange per
+  request, no cache); the kernel's own federation exchange does not run for these modes.
+- An authenticator error fails the request at once; Thrift retries it under `WithRetries`.
+  The kernel preserves the error identity when its message matches exactly, but a concurrent
+  or earlier failure with the same text can be mistaken for it. The connection and its session
+  stay usable. The kernel also calls the authenticator once before its first request at connect.
 - **U2M** is interactive: on a cache miss, connecting launches the browser to complete the
   login. Use PAT or M2M for headless connects (they need no browser).
 - On the kernel path U2M always uses the in-house `databricks-sql-connector` OAuth app and

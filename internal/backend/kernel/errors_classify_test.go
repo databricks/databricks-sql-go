@@ -4,6 +4,7 @@ import (
 	"database/sql/driver"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 
 	dbsqlerr "github.com/databricks/databricks-sql-go/v2/errors"
@@ -86,6 +87,99 @@ func TestIsSessionFatalInvalidSessionHandle(t *testing.T) {
 				t.Errorf("isSessionFatal(%v) = %v, want %v", tc.err, got, tc.want)
 			}
 		})
+	}
+}
+
+// A custom credentials provider failure is local (nothing was sent), so the
+// session survives; a server-side 401 still evicts.
+func TestIsSessionFatalCustomProviderFailure(t *testing.T) {
+	cases := []struct {
+		name string
+		err  *KernelError
+		want bool
+	}{
+		{"provider failed", &KernelError{Code: statusUnauthenticated, Message: "Custom credentials provider failed: ddf-broken"}, false},
+		{"provider returned invalid value", &KernelError{Code: statusUnauthenticated, Message: "Custom credentials provider returned an invalid value for header \"Authorization\""}, false},
+		{"server 401", &KernelError{Code: statusUnauthenticated, Message: "HTTP 401: Credential was not sent", HTTPStatus: 401}, true},
+		{"server echoes provider text", &KernelError{Code: statusUnauthenticated, Message: "HTTP 401: custom credentials provider token expired", HTTPStatus: 401}, true},
+		{"provider text on another code", &KernelError{Code: statusNetworkError, Message: "Custom credentials provider failed"}, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := isSessionFatal(tc.err); got != tc.want {
+				t.Errorf("isSessionFatal(%v) = %v, want %v", tc.err, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestWrapProviderFailure(t *testing.T) {
+	tests := []struct {
+		name, stored, message string
+		code                  int
+		httpStatus            uint16
+		want                  bool
+	}{
+		{"exact", "token expired", "Custom credentials provider failed: token expired", statusUnauthenticated, 0, true},
+		{"substring", "token", "Custom credentials provider failed: token expired", statusUnauthenticated, 0, false},
+		{"empty", "", "Custom credentials provider failed: ", statusUnauthenticated, 0, false},
+		{"extra context", "token", "Custom credentials provider failed: token (extra context)", statusUnauthenticated, 0, false},
+		{"wrong prefix", "token", "other: Custom credentials provider failed: token", statusUnauthenticated, 0, false},
+		{"HTTP response", "token", "Custom credentials provider failed: token", statusUnauthenticated, 401, false},
+		{"wrong code", "token", "Custom credentials provider failed: token", statusNetworkError, 0, false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			original := errors.New(tc.stored)
+			ke := &KernelError{Code: tc.code, Message: tc.message, HTTPStatus: tc.httpStatus}
+			got := wrapProviderFailure(ke, original)
+			if errors.Is(got, original) != tc.want {
+				t.Fatalf("errors.Is(%v, original) = %v, want %v", got, !tc.want, tc.want)
+			}
+			if !errors.Is(got, ke) {
+				t.Fatalf("lost kernel error: %v", got)
+			}
+			var gotKernel *KernelError
+			if !errors.As(got, &gotKernel) || gotKernel != ke {
+				t.Fatalf("errors.As lost kernel error: %v", got)
+			}
+			if tc.want && strings.Count(got.Error(), tc.stored) != 1 {
+				t.Errorf("provider message should appear once: %v", got)
+			}
+		})
+	}
+}
+
+type testProviderError struct{}
+
+func (*testProviderError) Error() string { return "typed provider failure" }
+
+func TestWrapProviderFailurePreservesProviderAs(t *testing.T) {
+	provider := &testProviderError{}
+	ke := &KernelError{Code: statusUnauthenticated, Message: "Custom credentials provider failed: " + provider.Error()}
+	got := wrapProviderFailure(ke, provider)
+	var typed *testProviderError
+	if !errors.As(got, &typed) || typed != provider {
+		t.Fatalf("lost typed provider error: %v", got)
+	}
+	if !errors.Is(got, provider) {
+		t.Fatalf("lost provider identity: %v", got)
+	}
+}
+
+func TestWrapProviderFailureDoesNotExposeProviderBadConn(t *testing.T) {
+	for _, provider := range []error{driver.ErrBadConn, fmt.Errorf("provider: %w", driver.ErrBadConn)} {
+		ke := &KernelError{Code: statusUnauthenticated, Message: "Custom credentials provider failed: " + provider.Error()}
+		got := wrapProviderFailure(ke, provider)
+		if errors.Is(got, driver.ErrBadConn) {
+			t.Fatalf("provider error must not trigger statement replay: %v", got)
+		}
+		if !errors.Is(got, ke) {
+			t.Fatalf("lost kernel error: %v", got)
+		}
+		if provider != driver.ErrBadConn && !errors.Is(got, provider) {
+			t.Fatalf("lost provider identity: %v", got)
+		}
 	}
 }
 

@@ -103,12 +103,12 @@ func newKernelRows(ctx context.Context, op *kernelOp, stream *C.kernel_result_st
 	r := &kernelRows{ctx: resultsCtx, cancel: resultsCancel, op: op, stream: stream, keyCache: arrowscan.NewStructKeyCache()}
 
 	var csch C.struct_ArrowSchema
-	if err := call(func() C.KernelStatusCode {
+	if err := callWithContext(resultsCtx, func() C.KernelStatusCode {
 		return C.kernel_result_stream_get_schema(stream, &csch)
 	}); err != nil {
 		op.backend.evictIfSessionFatal(err)
 		r.Close()
-		return nil, fmt.Errorf("kernel: get_schema: %w", toStatementError(err))
+		return nil, fmt.Errorf("kernel: get_schema: %w", op.backend.external.wrapProviderFailure(toStatementError(err)))
 	}
 	sch, err := cdata.ImportCArrowSchema((*cdata.CArrowSchema)(unsafe.Pointer(&csch)))
 	if err != nil {
@@ -222,11 +222,13 @@ func (r *kernelRows) Close() error {
 		r.cur = nil
 	}
 	if r.stream != nil {
-		C.kernel_result_stream_close(r.stream)
+		_ = callWithContext(detachedCallContext(r.ctx), func() C.KernelStatusCode {
+			return C.kernel_result_stream_close(r.stream)
+		})
 		r.stream = nil
 	}
 	if r.op != nil {
-		r.op.close()
+		r.op.close(r.ctx)
 	}
 	// Fire the close telemetry callback so the kernel path records CLOSE_STATEMENT /
 	// execution latency / statement success-or-failure like the Thrift path does
@@ -301,7 +303,7 @@ func (r *kernelRows) nextBatch() error {
 	var carr C.struct_ArrowArray
 	var csch C.struct_ArrowSchema
 	probePending := false
-	if err := call(func() C.KernelStatusCode {
+	if err := callWithContext(r.ctx, func() C.KernelStatusCode {
 		var ready C.bool
 		status := C.kernel_result_stream_try_next_batch(r.stream, &ready, &carr, &csch)
 		if status != C.KernelStatusCode_Success || bool(ready) {
@@ -314,7 +316,7 @@ func (r *kernelRows) nextBatch() error {
 		return C.kernel_result_stream_next_batch(r.stream, &carr, &csch)
 	}); err != nil {
 		r.op.backend.evictIfSessionFatal(err)
-		return fmt.Errorf("kernel: next_batch: %w", toStatementError(err))
+		return fmt.Errorf("kernel: next_batch: %w", r.op.backend.external.wrapProviderFailure(toStatementError(err)))
 	}
 	if probePending {
 		return io.ErrNoProgress

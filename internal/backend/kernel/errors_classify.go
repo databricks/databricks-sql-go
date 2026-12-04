@@ -1,6 +1,7 @@
 package kernel
 
 import (
+	"database/sql/driver"
 	"errors"
 	"fmt"
 	"strings"
@@ -133,10 +134,14 @@ func isBadConnection(code int) bool {
 
 // isSessionFatal reports whether the connection must be evicted. Missing or
 // invalid session handles are fatal; other missing resources or invalid
-// arguments leave the session usable.
+// arguments leave the session usable. A custom credentials provider failure is
+// not fatal: it is raised locally before the request is sent, so the server
+// session is intact and only that operation fails, as on Thrift.
 func isSessionFatal(ke *KernelError) bool {
 	switch ke.Code {
-	case statusUnauthenticated, statusUnavailable, statusNetworkError:
+	case statusUnauthenticated:
+		return !isLocalProviderFailure(ke)
+	case statusUnavailable, statusNetworkError:
 		return true
 	case statusNotFound:
 		return strings.Contains(strings.ToLower(ke.Message), "session does not exist")
@@ -145,6 +150,50 @@ func isSessionFatal(ke *KernelError) bool {
 	default:
 		return false
 	}
+}
+
+// isLocalProviderFailure reports whether the kernel's custom provider bridge
+// failed before receiving an HTTP response. The text match depends on the kernel's
+// "Custom credentials provider failed: ...", "Custom credentials provider returned
+// an invalid header name ...", and "Custom credentials provider returned an invalid
+// value for header ..." messages (src/auth/external.rs). The exact failed-message
+// format is also used by wrapProviderFailure. TestKernelCustomProviderFailureKeepsPooledSession
+// guards the eviction coupling when the kernel pin changes.
+func isLocalProviderFailure(ke *KernelError) bool {
+	return ke.HTTPStatus == 0 && strings.Contains(strings.ToLower(ke.Message), "custom credentials provider")
+}
+
+type providerFailure struct{ kernel, provider error }
+
+func (e *providerFailure) Error() string { return e.kernel.Error() }
+func (e *providerFailure) Unwrap() []error {
+	return []error{e.kernel, &providerCause{e.provider}}
+}
+
+// A provider must not trigger database/sql's automatic statement replay by
+// returning or wrapping ErrBadConn. Preserve its other Is/As identities.
+type providerCause struct{ err error }
+
+func (e *providerCause) Error() string { return e.err.Error() }
+func (e *providerCause) Is(target error) bool {
+	return target != driver.ErrBadConn && errors.Is(e.err, target)
+}
+func (e *providerCause) As(target any) bool { return errors.As(e.err, target) }
+
+// wrapProviderFailure restores the original error only for the exact callback
+// failure message emitted by the kernel. A concurrent or earlier failure with the
+// same text can still attach the wrong error: the C callback has no request identity.
+func wrapProviderFailure(err, providerErr error) error {
+	var ke *KernelError
+	if providerErr == nil || !errors.As(err, &ke) || ke.Code != statusUnauthenticated || !isLocalProviderFailure(ke) {
+		return err
+	}
+	const prefix = "Custom credentials provider failed: "
+	message := providerErr.Error()
+	if message == "" || ke.Message != prefix+message {
+		return err
+	}
+	return &providerFailure{kernel: err, provider: providerErr}
 }
 
 // isUserFault reports whether a status code is a user/query fault (a bad SQL
