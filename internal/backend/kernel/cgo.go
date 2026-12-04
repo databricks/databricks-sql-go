@@ -132,18 +132,22 @@ func initKernelLogging() {
 // observe the wrong thread's buffer. LockOSThread pins the goroutine to its OS
 // thread across the call and its error read, closing that window.
 func call(fn func() C.KernelStatusCode) error {
-	return callWithContext(nil, fn)
+	return callWithContextID(0, fn)
 }
 
 // callWithContext pins the thread while the kernel snapshots the ID and while
 // lastError reads its thread-local buffer. A late callback sees no registered
 // context after this function returns, rather than another call's context.
 func callWithContext(ctx context.Context, fn func() C.KernelStatusCode) error {
-	var id uint64
-	if ctx != nil {
-		id = registerCallContext(ctx)
-		defer removeCallContext(id)
+	if ctx == nil {
+		return callWithContextID(0, fn)
 	}
+	id := registerCallContext(ctx)
+	defer removeCallContext(id)
+	return callWithContextID(id, fn)
+}
+
+func callWithContextID(id uint64, fn func() C.KernelStatusCode) error {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 	if id != 0 {
