@@ -1,6 +1,7 @@
 package kernel
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"sort"
@@ -50,7 +51,7 @@ func TestExternalHeaders(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			var seen *http.Request
-			got, err := externalHeaders(authenticatorFunc(func(r *http.Request) error {
+			got, err := externalHeaders(context.Background(), authenticatorFunc(func(r *http.Request) error {
 				seen = r
 				return tc.set(r)
 			}), url)
@@ -81,7 +82,7 @@ func TestExternalHeadersFreshRequestPerCall(t *testing.T) {
 		return nil
 	})
 	for i := 0; i < 3; i++ {
-		_, err := externalHeaders(authr, "https://h.example:443/p")
+		_, err := externalHeaders(context.Background(), authr, "https://h.example:443/p")
 		require.NoError(t, err)
 	}
 	require.Equal(t, 3, calls)

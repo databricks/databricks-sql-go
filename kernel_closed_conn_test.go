@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/databricks/databricks-sql-go/v2/auth/tokenprovider"
 	"github.com/stretchr/testify/assert"
@@ -151,6 +152,126 @@ func TestKernelCustomProviderFailureKeepsPooledSession(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, int32(1), creates.Load(), "the pooled conn and its session survive the provider failure")
 	assert.Equal(t, int32(2), statements.Load(), "nothing sent for the failed statement")
+}
+
+type kernelContextAuthenticator func(*http.Request) error
+
+func (f kernelContextAuthenticator) Authenticate(r *http.Request) error { return f(r) }
+
+func TestKernelQueryContextReachesAuthenticator(t *testing.T) {
+	for _, mode := range []string{"value", "deadline"} {
+		t.Run(mode, func(t *testing.T) {
+			ca, caKey, caPEM := makeMTLSTestCA(t)
+			serverCert := makeMTLSTestLeaf(t, ca, caKey, "127.0.0.1", net.ParseIP("127.0.0.1"))
+			srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				switch {
+				case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/sessions"):
+					_, _ = io.WriteString(w, `{"session_id":"context-session"}`)
+				case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/statements"):
+					_, _ = io.WriteString(w, `{"statement_id":"s","status":{"state":"SUCCEEDED"},"manifest":{"format":"ARROW_STREAM","total_chunk_count":0,"total_row_count":0,"schema":{"column_count":1,"columns":[{"name":"x","type_name":"INT","type_text":"INT","position":0}]}}}`)
+				case r.Method == http.MethodDelete:
+					_, _ = io.WriteString(w, `{}`)
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			srv.TLS = &tls.Config{Certificates: []tls.Certificate{serverCert.tlsCert}, MinVersion: tls.VersionTLS12}
+			srv.StartTLS()
+			t.Cleanup(srv.Close)
+			type key struct{}
+			seen := make(chan string, 8)
+			provider := kernelContextAuthenticator(func(r *http.Request) error {
+				if value, ok := r.Context().Value(key{}).(string); ok {
+					select {
+					case seen <- value:
+					default:
+					}
+					if mode == "deadline" {
+						<-r.Context().Done()
+						return r.Context().Err()
+					}
+				}
+				r.Header.Set("Authorization", "Bearer test")
+				return nil
+			})
+			connector, err := NewConnector(WithServerHostname(srv.Listener.Addr().String()),
+				WithHTTPPath("/sql/1.0/warehouses/hermetic"), WithAuthenticator(provider),
+				WithUseKernel(true), WithRetries(-1, 0, 0), WithKernelTrustedCerts(caPEM))
+			require.NoError(t, err)
+			db := sql.OpenDB(connector)
+			defer db.Close()
+			conn, err := db.Conn(context.Background())
+			require.NoError(t, err)
+			defer conn.Close()
+			ctx := context.WithValue(context.Background(), key{}, "query-value")
+			if mode == "deadline" {
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithTimeout(ctx, 150*time.Millisecond)
+				defer cancel()
+			}
+			start := time.Now()
+			rows, err := conn.QueryContext(ctx, "SELECT 1")
+			if mode == "deadline" {
+				require.ErrorIs(t, err, context.DeadlineExceeded)
+				require.Less(t, time.Since(start), 2*time.Second)
+			} else {
+				require.NoError(t, err)
+				require.NoError(t, rows.Close())
+			}
+			select {
+			case value := <-seen:
+				require.Equal(t, "query-value", value)
+			case <-time.After(time.Second):
+				t.Fatal("authenticator did not see the query context")
+			}
+		})
+	}
+}
+
+func TestKernelProviderBadConnDoesNotReplaySubmittedStatement(t *testing.T) {
+	ca, caKey, caPEM := makeMTLSTestCA(t)
+	serverCert := makeMTLSTestLeaf(t, ca, caKey, "127.0.0.1", net.ParseIP("127.0.0.1"))
+	var fail atomic.Bool
+	var statements, sessions atomic.Int32
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/sessions"):
+			sessions.Add(1)
+			_, _ = io.WriteString(w, `{"session_id":"badconn-session"}`)
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/statements"):
+			statements.Add(1)
+			fail.Store(true)
+			_, _ = io.WriteString(w, `{"statement_id":"s","status":{"state":"RUNNING"}}`)
+		case r.Method == http.MethodDelete:
+			_, _ = io.WriteString(w, `{}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	srv.TLS = &tls.Config{Certificates: []tls.Certificate{serverCert.tlsCert}, MinVersion: tls.VersionTLS12}
+	srv.StartTLS()
+	defer srv.Close()
+	provider := kernelContextAuthenticator(func(r *http.Request) error {
+		if fail.Load() {
+			return driver.ErrBadConn
+		}
+		r.Header.Set("Authorization", "Bearer test")
+		return nil
+	})
+	connector, err := NewConnector(WithServerHostname(srv.Listener.Addr().String()),
+		WithHTTPPath("/sql/1.0/warehouses/hermetic"), WithAuthenticator(provider),
+		WithUseKernel(true), WithRetries(-1, 0, 0), WithKernelTrustedCerts(caPEM))
+	require.NoError(t, err)
+	db := sql.OpenDB(connector)
+	defer db.Close()
+	_, err = db.ExecContext(context.Background(), "UPDATE t SET x = x + 1")
+	require.Error(t, err)
+	require.NotErrorIs(t, err, driver.ErrBadConn)
+	require.Equal(t, int32(1), statements.Load(), "submitted statement must not be replayed")
+	require.Equal(t, int32(1), sessions.Load())
+	fail.Store(false)
 }
 
 func TestKernelDeadSessionRejectsPinnedConnWithoutRequests(t *testing.T) {

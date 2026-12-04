@@ -150,6 +150,22 @@ func TestWrapProviderFailure(t *testing.T) {
 	}
 }
 
+func TestWrapProviderFailureDoesNotExposeProviderBadConn(t *testing.T) {
+	for _, provider := range []error{driver.ErrBadConn, fmt.Errorf("provider: %w", driver.ErrBadConn)} {
+		ke := &KernelError{Code: statusUnauthenticated, Message: "Custom credentials provider failed: " + provider.Error()}
+		got := wrapProviderFailure(ke, provider)
+		if errors.Is(got, driver.ErrBadConn) {
+			t.Fatalf("provider error must not trigger statement replay: %v", got)
+		}
+		if !errors.Is(got, ke) {
+			t.Fatalf("lost kernel error: %v", got)
+		}
+		if provider != driver.ErrBadConn && !errors.Is(got, provider) {
+			t.Fatalf("lost provider identity: %v", got)
+		}
+	}
+}
+
 func TestIsSessionFatalNotFound(t *testing.T) {
 	cases := []struct {
 		name string

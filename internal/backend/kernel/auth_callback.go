@@ -10,10 +10,10 @@ package kernel
 // Adapters with the exact KernelAuthHeadersCallback / KernelAuthReleaseCallback
 // signatures that forward to the Go exports below, so no function-pointer cast
 // is needed (same pattern as the log callback).
-int32_t kernelAuthHeadersTrampoline(void* user_data, KernelAuthHeaders* headers);
+int32_t kernelAuthHeadersTrampoline(void* user_data, uint64_t call_context, KernelAuthHeaders* headers);
 void kernelAuthReleaseTrampoline(void* user_data);
-static int32_t kernelAuthHeadersAdapter(void* user_data, KernelAuthHeaders* headers) {
-    return kernelAuthHeadersTrampoline(user_data, headers);
+static int32_t kernelAuthHeadersAdapter(void* user_data, uint64_t call_context, KernelAuthHeaders* headers) {
+    return kernelAuthHeadersTrampoline(user_data, call_context, headers);
 }
 static void kernelAuthReleaseAdapter(void* user_data) { kernelAuthReleaseTrampoline(user_data); }
 static KernelAuthHeadersCallback kernel_auth_headers_cb(void) { return kernelAuthHeadersAdapter; }
@@ -22,10 +22,12 @@ static KernelAuthReleaseCallback kernel_auth_release_cb(void) { return kernelAut
 import "C"
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"runtime/cgo"
 	"sync/atomic"
+	"time"
 	"unsafe"
 
 	"github.com/databricks/databricks-sql-go/v2/auth"
@@ -36,10 +38,19 @@ import (
 type externalAuth struct {
 	authr   auth.Authenticator
 	url     string
+	timeout time.Duration
 	lastErr atomic.Pointer[authError]
 }
 
 type authError struct{ err error }
+
+func (e *externalAuth) requestContext(id uint64) (context.Context, context.CancelFunc) {
+	ctx := lookupCallContext(id)
+	if e.timeout > 0 {
+		return context.WithTimeout(ctx, e.timeout)
+	}
+	return ctx, func() {}
+}
 
 // Authenticate records only failures from the authenticator, not header validation
 // failures. Callbacks for a statement and a detached cancel can run concurrently.
@@ -82,7 +93,7 @@ func setAuthExternal(cfg *C.KernelSessionConfig, ext *externalAuth) error {
 }
 
 //export kernelAuthHeadersTrampoline
-func kernelAuthHeadersTrampoline(userData unsafe.Pointer, headers *C.KernelAuthHeaders) (status C.int32_t) {
+func kernelAuthHeadersTrampoline(userData unsafe.Pointer, callContext C.uint64_t, headers *C.KernelAuthHeaders) (status C.int32_t) {
 	// A panic must never cross the C ABI: fail this request instead.
 	defer func() {
 		if r := recover(); r != nil {
@@ -91,7 +102,9 @@ func kernelAuthHeadersTrampoline(userData unsafe.Pointer, headers *C.KernelAuthH
 		}
 	}()
 	ext := cgo.Handle(*(*C.uintptr_t)(userData)).Value().(*externalAuth)
-	pairs, err := externalHeaders(ext, ext.url)
+	ctx, cancel := ext.requestContext(uint64(callContext))
+	defer cancel()
+	pairs, err := externalHeaders(ctx, ext, ext.url)
 	if err != nil {
 		setAuthHeadersError(headers, err.Error())
 		return 1

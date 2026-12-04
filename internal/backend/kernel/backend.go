@@ -146,17 +146,9 @@ func httpPathCarriesOrgRouting(httpPath string) bool {
 // time. The config handle is consumed by kernel_session_open on success and
 // freed by us on any earlier failure.
 func (k *KernelBackend) OpenSession(ctx context.Context) error {
-	// Fail fast on an already-cancelled context before the blocking kernel_session
-	// _open (which the C ABI does not let us interrupt mid-call).
-	//
-	// Deferred (tracked): this ctx is only checked here, at entry — once inside the
-	// blocking kernel_session_open there is no way to honor a deadline/cancel that
-	// fires mid-connect (a slow warehouse cold-start or a connect-time network
-	// partition blocks until the kernel returns on its own). Same class and same
-	// root cause as the CloseSession no-deadline note below (the kernel C ABI
-	// exposes no deadline/cancellation on the session-lifecycle calls); the fix is
-	// the same kernel-side change (a deadline arg or cancel handle), so it's grouped
-	// with that follow-up rather than fixed Go-side with a watchdog here.
+	// Fail fast before opening. During the call a cooperative external authenticator
+	// sees ctx, but the C ABI cannot interrupt other blocking session-open work
+	// (such as a slow warehouse cold-start or network partition).
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -344,7 +336,7 @@ func (k *KernelBackend) OpenSession(ctx context.Context) error {
 	// args and returned before consuming, this would leak, so the contract must be
 	// re-verified against the header when KERNEL_REV is bumped.
 	var sess *C.kernel_session_t
-	err := call(func() C.KernelStatusCode { return C.kernel_session_open(cfg, &sess) })
+	err := callWithContext(ctx, func() C.KernelStatusCode { return C.kernel_session_open(cfg, &sess) })
 	consumed = true
 	if err != nil {
 		return fmt.Errorf("kernel: session_open: %w", k.external.wrapProviderFailure(toConnError(err)))
@@ -366,7 +358,7 @@ func (k *KernelBackend) OpenSession(ctx context.Context) error {
 		// Close the session we just opened, routing through call() so a failed close
 		// is logged (via lastError's Warn) rather than silently discarded — mirroring
 		// CloseSession. The namespace error is authoritative and returned as-is.
-		if closeErr := call(func() C.KernelStatusCode { return C.kernel_session_close(sess) }); closeErr != nil {
+		if closeErr := callWithContext(context.WithoutCancel(ctx), func() C.KernelStatusCode { return C.kernel_session_close(sess) }); closeErr != nil {
 			klogCtx(ctx, "close after initial-namespace failure also failed: %v", closeErr)
 		}
 		k.session = nil
@@ -674,7 +666,7 @@ func (k *KernelBackend) setAuth(cfg *C.KernelSessionConfig) error {
 			return fmt.Errorf("kernel: set_u2m_token_cache_config: %w", toConnError(err))
 		}
 	case AuthExternal:
-		k.external = &externalAuth{authr: k.cfg.Auth.Authenticator, url: k.cfg.Auth.RequestURL}
+		k.external = &externalAuth{authr: k.cfg.Auth.Authenticator, url: k.cfg.Auth.RequestURL, timeout: k.cfg.RequestTimeout}
 		if err := setAuthExternal(cfg, k.external); err != nil {
 			return fmt.Errorf("kernel: set_auth_external: %w", toConnError(err))
 		}
@@ -877,8 +869,8 @@ func (k *KernelBackend) runNamespaceStmt(ctx context.Context, sql string) error 
 // CloseSession tears down the server-side session and returns the kernel's
 // awaited close result.
 //
-// Deferred (tracked): this ignores ctx and blocks in the synchronous call() until
-// kernel_session_close returns, with no deadline — a stalled kernel-side close
+// Deferred (tracked): this preserves ctx values but detaches cancellation and blocks
+// until kernel_session_close returns — a stalled kernel-side close
 // (e.g. a shutdown-time network partition) can block database/sql pool cleanup.
 // A bounded close needs either a kernel_session_close_blocking with a deadline or
 // a Go-side watchdog; grouped with the kernel C-ABI follow-ups.
@@ -887,7 +879,7 @@ func (k *KernelBackend) CloseSession(ctx context.Context) error {
 		return nil
 	}
 	klogCtx(ctx, "CloseSession session=%s", k.sessionID)
-	err := call(func() C.KernelStatusCode { return C.kernel_session_close(k.session) })
+	err := callWithContext(context.WithoutCancel(ctx), func() C.KernelStatusCode { return C.kernel_session_close(k.session) })
 	k.session = nil
 	k.valid = false
 	return k.external.wrapProviderFailure(toConnError(err))

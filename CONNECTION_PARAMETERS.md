@@ -68,8 +68,10 @@ Notes for the SEA/kernel backend:
   `Connection`, `Accept-Encoding`, `x-databricks-org-id`,
   `x-databricks-metadata-operation-type`, `x-databricks-sea-can-run-fully-sync` and
   `x-databricks-require-thrift-native-metadata` are ignored. A value with CR, LF or NUL
-  fails the request. The request context is `context.Background()`, so caller cancellation and
-  context values do not reach the provider ([kernel issue #537](https://github.com/databricks/databricks-sql-kernel/issues/537)).
+  fails the request. The caller's context and deadline reach the provider for the request;
+  cancel requests retain context values but detach cancellation, as do result fetches.
+  Kernel-initiated or late callbacks may use a background context. A provider that ignores
+  its context cannot be interrupted by the driver.
 - Token federation is done by the driver's own wrapper, as on Thrift (an exchange per
   request, no cache); the kernel's own federation exchange does not run for these modes.
 - An authenticator error fails the request at once; Thrift retries it under `WithRetries`.

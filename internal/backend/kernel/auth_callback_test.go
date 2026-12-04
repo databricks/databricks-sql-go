@@ -30,9 +30,11 @@ type authSeen struct{ method, path, authorization, probe, userAgent string }
 // request. A statement whose SQL contains SLOW stays RUNNING until cancelled.
 type authServer struct {
 	*httptest.Server
-	mu        sync.Mutex
-	seen      []authSeen
-	cancelled atomic.Bool
+	mu         sync.Mutex
+	seen       []authSeen
+	cancelled  atomic.Bool
+	pollWait   chan struct{}
+	cancelOnce sync.Once
 }
 
 func (s *authServer) requests() []authSeen {
@@ -71,8 +73,18 @@ func newAuthServer(t *testing.T) *authServer {
 			})
 		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/statements/slow/cancel"):
 			s.cancelled.Store(true)
+			if s.pollWait != nil {
+				s.cancelOnce.Do(func() { close(s.pollWait) })
+			}
 			_, _ = io.WriteString(w, `{}`)
 		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/statements/slow"):
+			if s.pollWait != nil {
+				select {
+				case <-s.pollWait:
+				case <-r.Context().Done():
+				case <-time.After(3 * time.Second):
+				}
+			}
 			state := "RUNNING"
 			if s.cancelled.Load() {
 				state = "CANCELED"
@@ -373,8 +385,12 @@ func foreignJWT(n int) string {
 // provider credential.
 func TestExternalAuthConcurrencyAndCancel(t *testing.T) {
 	s := newAuthServer(t)
+	s.pollWait = make(chan struct{})
 	var calls atomic.Int32
 	authr := authenticatorFunc(func(r *http.Request) error {
+		if err := r.Context().Err(); err != nil {
+			return err
+		}
 		r.Header.Set("Authorization", fmt.Sprintf("Bearer tok-%d", calls.Add(1)))
 		return nil
 	})
@@ -418,6 +434,94 @@ func TestExternalAuthConcurrencyAndCancel(t *testing.T) {
 		}
 	}
 	require.True(t, strings.HasPrefix(cancelAuth, "Bearer tok-"), "cancel request carries the provider credential, got %q", cancelAuth)
+}
+
+// A detached cancel can overlap the next execute on the same connection.
+func TestExternalAuthOverlappingCancelKeepsCallContexts(t *testing.T) {
+	type key struct{}
+	s := newAuthServer(t)
+	s.pollWait = make(chan struct{})
+	oldBase := context.WithValue(context.Background(), key{}, "old")
+	var oldCtx context.Context
+	cancelEntered := make(chan struct{})
+	releaseCancel := make(chan struct{})
+	var entered sync.Once
+	newSeen := make(chan string, 1)
+	k := s.backend(func(r *http.Request) error {
+		value, _ := r.Context().Value(key{}).(string)
+		if value == "old" && oldCtx.Err() != nil && r.Context().Err() == nil {
+			entered.Do(func() { close(cancelEntered) })
+			select {
+			case <-releaseCancel:
+			case <-r.Context().Done():
+				return r.Context().Err()
+			}
+		}
+		if value == "new" {
+			select {
+			case newSeen <- value:
+			default:
+			}
+		}
+		r.Header.Set("Authorization", "Bearer ok")
+		return nil
+	})
+	queryTimeout := 1200 * time.Millisecond
+	k.cfg.ClientQueryTimeout = &queryTimeout
+	require.NoError(t, k.OpenSession(context.Background()))
+	var cancel context.CancelFunc
+	oldCtx, cancel = context.WithTimeout(oldBase, 300*time.Millisecond)
+	defer cancel()
+	defer func() {
+		select {
+		case <-releaseCancel:
+		default:
+			close(releaseCancel)
+		}
+		_ = k.CloseSession(context.Background())
+	}()
+	oldDone := make(chan error, 1)
+	go func() { oldDone <- runStatement(t, k, oldCtx, "SELECT SLOW") }()
+	select {
+	case <-cancelEntered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("cancel provider was not entered")
+	}
+	select {
+	case err := <-oldDone:
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+	case <-time.After(8 * time.Second):
+		t.Fatal("first execute did not return while cancel was blocked")
+	}
+	newCtx := context.WithValue(context.Background(), key{}, "new")
+	require.NoError(t, runStatement(t, k, newCtx, "SELECT 1"))
+	select {
+	case value := <-newSeen:
+		require.Equal(t, "new", value)
+	case <-time.After(2 * time.Second):
+		t.Fatal("second execute did not receive its own context")
+	}
+	close(releaseCancel)
+	require.Eventually(t, s.cancelled.Load, 4*time.Second, 10*time.Millisecond)
+}
+
+func TestExternalAuthRequestContextTimeout(t *testing.T) {
+	for _, timeout := range []time.Duration{0, -time.Second} {
+		e := &externalAuth{timeout: timeout}
+		ctx, cancel := e.requestContext(0)
+		_, hasDeadline := ctx.Deadline()
+		require.False(t, hasDeadline)
+		cancel()
+	}
+	e := &externalAuth{timeout: 40 * time.Millisecond}
+	ctx, cancel := e.requestContext(0)
+	defer cancel()
+	select {
+	case <-ctx.Done():
+		require.ErrorIs(t, ctx.Err(), context.DeadlineExceeded)
+	case <-time.After(time.Second):
+		t.Fatal("client timeout did not reach provider context")
+	}
 }
 
 // The production setter on an unopened config: freeing the config runs the

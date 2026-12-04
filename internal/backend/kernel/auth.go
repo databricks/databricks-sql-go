@@ -7,6 +7,7 @@ package kernel
 // set_auth_* C setters.
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"strings"
@@ -54,8 +55,8 @@ type Auth struct {
 // externalHeaders runs authr on a throwaway POST to url, as the Thrift transport
 // does for each HTTP request, and returns every header it set. A NUL byte is
 // rejected here because C strings would silently truncate at it.
-func externalHeaders(authr auth.Authenticator, url string) ([][2]string, error) {
-	req, err := http.NewRequest(http.MethodPost, url, nil)
+func externalHeaders(ctx context.Context, authr auth.Authenticator, url string) ([][2]string, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, nil)
 	if err != nil {
 		return nil, err
 	}

@@ -325,6 +325,14 @@ KernelStatusCode kernel_session_config_set_auth_azure_sp(KernelSessionConfig* co
                                                          const char* azure_tenant_id,
                                                          const char* azure_workspace_resource_id);
 
+/* Set an opaque ID for blocking calls on this OS thread; it persists until
+ * changed. Zero means no caller. Set the ID, perform the call and reset to
+ * zero on the same OS thread; runtimes that migrate callers (such as Go) must
+ * pin the thread or perform all three steps in one native call. IDs must not
+ * be reused while callbacks can still be pending: a callback may outlive a
+ * timed-out call. */
+void kernel_set_call_context(uint64_t id);
+
 /* Host credentials callback. The kernel calls `callback` once per
  * authenticated request (retries included, no kernel cache). The callback adds
  * headers with kernel_auth_headers_add (usually `Authorization` plus any extra
@@ -341,13 +349,17 @@ KernelStatusCode kernel_session_config_set_auth_azure_sp(KernelSessionConfig* co
  * kernel's token-federation exchange does not run for this mode, and
  * set_identity_federation_client_id does not apply to it.
  *
+ * The callback receives the blocking call's context ID, or zero for calls
+ * without an ID and kernel-spawned work. It can run after a timed-out blocking
+ * call has returned, so the host must handle expired IDs safely.
  * The callback runs on kernel threads, possibly concurrently, and must not call
  * kernel entry points other than kernel_auth_headers_*. `release` (may be NULL)
  * is called exactly once with `user_data` when the kernel no longer needs it:
  * after the session is closed and dropped, when the config is freed without
  * opening, or when a later set_auth_* call replaces this one. */
 typedef struct KernelAuthHeaders KernelAuthHeaders;
-typedef int32_t (*KernelAuthHeadersCallback)(void* user_data, KernelAuthHeaders* headers);
+typedef int32_t (*KernelAuthHeadersCallback)(void* user_data, uint64_t call_context,
+                                              KernelAuthHeaders* headers);
 typedef void (*KernelAuthReleaseCallback)(void* user_data);
 KernelStatusCode kernel_session_config_set_auth_external(KernelSessionConfig* config,
                                                          KernelAuthHeadersCallback callback,

@@ -1,6 +1,7 @@
 package kernel
 
 import (
+	"database/sql/driver"
 	"errors"
 	"fmt"
 	"strings"
@@ -164,8 +165,20 @@ func isLocalProviderFailure(ke *KernelError) bool {
 
 type providerFailure struct{ kernel, provider error }
 
-func (e *providerFailure) Error() string   { return e.kernel.Error() }
-func (e *providerFailure) Unwrap() []error { return []error{e.kernel, e.provider} }
+func (e *providerFailure) Error() string { return e.kernel.Error() }
+func (e *providerFailure) Unwrap() []error {
+	return []error{e.kernel, &providerCause{e.provider}}
+}
+
+// A provider must not trigger database/sql's automatic statement replay by
+// returning or wrapping ErrBadConn. Preserve its other Is/As identities.
+type providerCause struct{ err error }
+
+func (e *providerCause) Error() string { return e.err.Error() }
+func (e *providerCause) Is(target error) bool {
+	return target != driver.ErrBadConn && errors.Is(e.err, target)
+}
+func (e *providerCause) As(target any) bool { return errors.As(e.err, target) }
 
 // wrapProviderFailure restores the original error only for the exact callback
 // failure message emitted by the kernel. A concurrent or earlier failure with the
