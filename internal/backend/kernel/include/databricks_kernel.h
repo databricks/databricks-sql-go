@@ -350,9 +350,12 @@ void kernel_set_call_context(uint64_t id);
  * set_identity_federation_client_id does not apply to it.
  *
  * The callback receives the blocking call's context ID, or zero for calls
- * without an ID, kernel-spawned work, and kernel-initiated inline cleanup.
- * It can run after a timed-out blocking call has returned, so the host must
- * handle expired IDs safely.
+ * without an ID, kernel-owned closes, cleanup and other background work.
+ * Caller-requested closes keep their ID. Result-stream work the kernel spawns
+ * (prefetch, link fetch and refresh) carries the ID active when it was spawned,
+ * and may outlive the call or the stream. Keep IDs registered for the life of
+ * a result stream and handle expired IDs safely, including after stream close
+ * or a timed-out call.
  * The callback runs on kernel threads, possibly concurrently, and must not call
  * kernel entry points other than kernel_auth_headers_*. `release` (may be NULL)
  * is called exactly once with `user_data` when the kernel no longer needs it:

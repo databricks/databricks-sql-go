@@ -5,7 +5,7 @@
 ### Driver changes
 
 - Lower the minimum supported Go version from 1.27.3 to 1.26.11. Go 1.27 users need 1.27.4 or newer for the emSign certificate distrust and November security fixes. The `go.mod` minimum accepts every Go 1.27 patch, including 1.27.0 through 1.27.3.
-- **Behavior change:** The kernel backend now calls custom authenticators and token providers on every request, so `ErrNotSupportedByKernel` no longer triggers Thrift fallback for them. Federated tokens now refresh instead of being read once at connect.
+- **Behavior change:** The kernel backend now calls custom authenticators and token providers on every request, including after automatic Reyden recovery, so `ErrNotSupportedByKernel` no longer triggers Thrift fallback for them. Federated tokens now refresh instead of being read once at connect.
 - Read buffered kernel result batches without a runtime hop, falling back to a blocking fetch when needed.
 - Honor `WithPort` and the DSN port on the kernel backend, including after automatic Reyden recovery, instead of rejecting a non-default port. IPv6 hosts need brackets, and a port the kernel rejects returns an error wrapping both `ErrInvalidKernelConfig` and `ErrNotSupportedByKernel`.
 - **Behavior change:** Nested `DATE` and `TIMESTAMP_NTZ` text changes in every session time zone, UTC included, with no option to restore the old text. This covers `ARRAY` elements, `MAP` values and keys, and `STRUCT` fields (databricks/databricks-sql-go#604).

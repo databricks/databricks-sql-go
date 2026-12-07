@@ -68,8 +68,11 @@ Notes for the SEA/kernel backend:
   `Connection`, `Accept-Encoding`, `x-databricks-org-id`,
   `x-databricks-metadata-operation-type`, `x-databricks-sea-can-run-fully-sync` and
   `x-databricks-require-thrift-native-metadata` are ignored. A value with CR, LF or NUL
-  fails the request. The caller's context and deadline reach the provider for the request;
-  cancel requests retain context values but detach cancellation, as do result fetches.
+  fails the request. The caller's context and deadline reach the provider during execution;
+  cancel requests retain context values but detach cancellation. Result fetches likewise
+  retain the query's values and detach cancellation after execution, as on Thrift. A result
+  provider call already in flight at that transition can still observe caller cancellation;
+  if an inline prefetch fails, the error surfaces during row iteration without an auth retry.
   Kernel-initiated or late callbacks may use a background context. A provider that ignores
   its context cannot be interrupted by the driver.
 - Token federation is done by the driver's own wrapper, as on Thrift (an exchange per

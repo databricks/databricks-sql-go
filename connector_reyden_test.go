@@ -217,6 +217,32 @@ func TestReydenReactiveRecovery(t *testing.T) {
 			"warehouse should be marked Reyden after the rejection")
 	})
 
+	t.Run("recovery accepts a custom authenticator", func(t *testing.T) {
+		defer warehouse_cache.ClearCache()
+		tt := NewTestReydenFallback()
+		authr := nonPATAuth{}
+		var resolved kernel.Auth
+		conn := tt.makeConnector(
+			func(ctx context.Context, cfg *config.Config, client *http.Client) (backend.Backend, error) {
+				return &fakeThriftBackend{openSessionErr: dbsqlerrint.NewReydenThriftUnsupportedError(
+					"Lakehouse/RT is not supported for Thrift protocol")}, nil
+			},
+			func(ctx context.Context, cfg *config.Config) (backend.Backend, error) {
+				var err error
+				resolved, err = validateKernelConfigContext(ctx, cfg)
+				if err != nil {
+					return nil, err
+				}
+				return &fakeKernelBackend{}, nil
+			},
+		)
+		WithAuthenticator(authr)(conn.cfg)
+		_, _, err := conn.openSessionWithReydenFallback(context.Background())
+		require.NoError(t, err)
+		assert.Equal(t, kernel.AuthExternal, resolved.Mode)
+		assert.Equal(t, authr, resolved.Authenticator)
+	})
+
 	t.Run("recovery onto the kernel keeps a custom WithPort", func(t *testing.T) {
 		defer warehouse_cache.ClearCache()
 
