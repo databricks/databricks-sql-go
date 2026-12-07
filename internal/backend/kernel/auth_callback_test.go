@@ -30,11 +30,13 @@ type authSeen struct{ method, path, authorization, probe, userAgent string }
 // request. A statement whose SQL contains SLOW stays RUNNING until cancelled.
 type authServer struct {
 	*httptest.Server
-	mu         sync.Mutex
-	seen       []authSeen
-	cancelled  atomic.Bool
-	pollWait   chan struct{}
-	cancelOnce sync.Once
+	mu          sync.Mutex
+	seen        []authSeen
+	cancelled   atomic.Bool
+	pollWait    chan struct{}
+	pollStarted chan struct{}
+	pollOnce    sync.Once
+	cancelOnce  sync.Once
 }
 
 func (s *authServer) requests() []authSeen {
@@ -78,6 +80,9 @@ func newAuthServer(t *testing.T) *authServer {
 			}
 			_, _ = io.WriteString(w, `{}`)
 		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/statements/slow"):
+			if s.pollStarted != nil {
+				s.pollOnce.Do(func() { close(s.pollStarted) })
+			}
 			if s.pollWait != nil {
 				select {
 				case <-s.pollWait:
@@ -386,6 +391,7 @@ func foreignJWT(n int) string {
 func TestExternalAuthConcurrencyAndCancel(t *testing.T) {
 	s := newAuthServer(t)
 	s.pollWait = make(chan struct{})
+	s.pollStarted = make(chan struct{})
 	var calls atomic.Int32
 	authr := authenticatorFunc(func(r *http.Request) error {
 		if err := r.Context().Err(); err != nil {
@@ -423,9 +429,24 @@ func TestExternalAuthConcurrencyAndCancel(t *testing.T) {
 
 	k := s.backend(authr)
 	require.NoError(t, k.OpenSession(context.Background()))
-	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	require.Error(t, runStatement(t, k, ctx, "SELECT SLOW"))
+	result := make(chan error, 1)
+	go func() { result <- runStatement(t, k, ctx, "SELECT SLOW") }()
+	select {
+	case <-s.pollStarted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("poll did not start")
+	}
+	start := time.Now()
+	cancel()
+	select {
+	case err := <-result:
+		require.ErrorIs(t, err, context.Canceled)
+	case <-time.After(4 * time.Second):
+		t.Fatal("cancel did not unblock the poll")
+	}
+	require.Less(t, time.Since(start), 2*time.Second)
 	require.NoError(t, k.CloseSession(context.Background()))
 	var cancelAuth string
 	for _, r := range s.requests() {
@@ -503,6 +524,56 @@ func TestExternalAuthOverlappingCancelKeepsCallContexts(t *testing.T) {
 	}
 	close(releaseCancel)
 	require.Eventually(t, s.cancelled.Load, 4*time.Second, 10*time.Millisecond)
+}
+
+func TestQueryCallContextLifetime(t *testing.T) {
+	type key struct{}
+	s := newAuthServer(t)
+	var fail atomic.Bool
+	k := s.backend(func(r *http.Request) error {
+		if fail.Load() {
+			return errors.New("provider failed")
+		}
+		r.Header.Set("Authorization", "Bearer test")
+		return nil
+	})
+	require.NoError(t, k.OpenSession(context.Background()))
+	defer k.CloseSession(context.Background())
+
+	ctx, cancel := context.WithCancel(context.WithValue(context.Background(), key{}, "query"))
+	op, err := k.Execute(ctx, backend.ExecRequest{Query: "SELECT 1"})
+	require.NoError(t, err)
+	ko := op.(*kernelOp)
+	id := ko.callContextID
+	require.NotZero(t, id)
+	cancel()
+	require.NoError(t, lookupCallContext(id).Err())
+	require.Equal(t, "query", lookupCallContext(id).Value(key{}))
+	rows, err := op.Results(ctx, nil)
+	require.NoError(t, err)
+	require.NoError(t, rows.Close())
+	require.ErrorIs(t, ko.resultsCtx.Err(), context.Canceled)
+	require.Equal(t, context.Background(), lookupCallContext(id))
+	_, err = op.Close(context.Background())
+	require.NoError(t, err)
+
+	op, err = k.Execute(context.WithValue(context.Background(), key{}, "operation-close"), backend.ExecRequest{Query: "SELECT 1"})
+	require.NoError(t, err)
+	ko = op.(*kernelOp)
+	id = ko.callContextID
+	require.NotZero(t, id)
+	_, err = op.Close(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, context.Background(), lookupCallContext(id))
+
+	fail.Store(true)
+	_, err = k.Execute(context.WithValue(context.Background(), key{}, "failed-execute"), backend.ExecRequest{Query: "SELECT 1"})
+	require.Error(t, err)
+	fail.Store(false)
+	callContexts.Range(func(_, value any) bool {
+		require.NotEqual(t, "failed-execute", value.(context.Context).Value(key{}), "failed execute leaked its context")
+		return true
+	})
 }
 
 func TestExternalAuthRequestContextTimeout(t *testing.T) {

@@ -97,13 +97,16 @@ func newKernelRows(ctx context.Context, op *kernelOp, stream *C.kernel_result_st
 	// telemetry. Assign it only on the success path so cleanup Close() on a
 	// schema/import failure does not record a falsely successful CLOSE_STATEMENT; the
 	// construction error itself is surfaced to and recorded by the conn execute path.
-	// Detach from the caller's cancellation but keep its values (auth/logging), so a
-	// deadline that only gated statement submission can't truncate the result stream.
-	resultsCtx, resultsCancel := context.WithCancel(context2.WithoutCancel(ctx))
+	// The operation owns the detached context and ID created after execute. A
+	// synthetic operation used by tests may not have one.
+	resultsCtx, resultsCancel := op.resultsCtx, op.resultsCancel
+	if resultsCtx == nil {
+		resultsCtx, resultsCancel = context.WithCancel(context2.WithoutCancel(ctx))
+	}
 	r := &kernelRows{ctx: resultsCtx, cancel: resultsCancel, op: op, stream: stream, keyCache: arrowscan.NewStructKeyCache()}
 
 	var csch C.struct_ArrowSchema
-	if err := callWithContext(resultsCtx, func() C.KernelStatusCode {
+	if err := callWithContextID(op.callContextID, func() C.KernelStatusCode {
 		return C.kernel_result_stream_get_schema(stream, &csch)
 	}); err != nil {
 		op.backend.evictIfSessionFatal(err)
@@ -222,13 +225,11 @@ func (r *kernelRows) Close() error {
 		r.cur = nil
 	}
 	if r.stream != nil {
-		_ = callWithContext(detachedCallContext(r.ctx), func() C.KernelStatusCode {
-			return C.kernel_result_stream_close(r.stream)
-		})
+		C.kernel_result_stream_close(r.stream)
 		r.stream = nil
 	}
 	if r.op != nil {
-		r.op.close(r.ctx)
+		r.op.close()
 	}
 	// Fire the close telemetry callback so the kernel path records CLOSE_STATEMENT /
 	// execution latency / statement success-or-failure like the Thrift path does
@@ -303,7 +304,7 @@ func (r *kernelRows) nextBatch() error {
 	var carr C.struct_ArrowArray
 	var csch C.struct_ArrowSchema
 	probePending := false
-	if err := callWithContext(r.ctx, func() C.KernelStatusCode {
+	if err := callWithContextID(r.op.callContextID, func() C.KernelStatusCode {
 		var ready C.bool
 		status := C.kernel_result_stream_try_next_batch(r.stream, &ready, &carr, &csch)
 		if status != C.KernelStatusCode_Success || bool(ready) {

@@ -8,23 +8,18 @@ import (
 	"sync/atomic"
 )
 
-// callContexts holds contexts only while their initiating C calls are in flight.
-// The kernel can invoke an already-queued callback after a call has returned.
+// callContexts holds contexts for live calls and, for queries, until their
+// operation closes. The kernel can invoke callbacks after a call has returned.
 var callContexts sync.Map
 var callContextSequence atomic.Uint64
 
 func registerCallContext(ctx context.Context) uint64 {
-	for {
-		prev := callContextSequence.Load()
-		if prev == ^uint64(0) {
-			panic("kernel: call context ID space exhausted")
-		}
-		if callContextSequence.CompareAndSwap(prev, prev+1) {
-			id := prev + 1
-			callContexts.Store(id, ctx)
-			return id
-		}
+	id := callContextSequence.Add(1)
+	if id == 0 {
+		panic("kernel: call context ID space exhausted")
 	}
+	callContexts.Store(id, ctx)
+	return id
 }
 
 func removeCallContext(id uint64) { callContexts.Delete(id) }

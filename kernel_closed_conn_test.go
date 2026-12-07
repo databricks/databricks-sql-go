@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/databricks/databricks-sql-go/v2/auth/tokenprovider"
+	"github.com/databricks/databricks-sql-go/v2/internal/config"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -198,7 +199,8 @@ func TestKernelQueryContextReachesAuthenticator(t *testing.T) {
 			})
 			connector, err := NewConnector(WithServerHostname(srv.Listener.Addr().String()),
 				WithHTTPPath("/sql/1.0/warehouses/hermetic"), WithAuthenticator(provider),
-				WithUseKernel(true), WithRetries(-1, 0, 0), WithKernelTrustedCerts(caPEM))
+				WithUseKernel(true), WithRetries(-1, 0, 0), WithKernelTrustedCerts(caPEM),
+				func(c *config.Config) { c.ClientTimeout = 3 * time.Second })
 			require.NoError(t, err)
 			db := sql.OpenDB(connector)
 			defer db.Close()
@@ -235,7 +237,8 @@ func TestKernelQueryCancellationClosesStatement(t *testing.T) {
 	serverCert := makeMTLSTestLeaf(t, ca, caKey, "127.0.0.1", net.ParseIP("127.0.0.1"))
 	cancelled := make(chan struct{})
 	closed := make(chan struct{})
-	var cancelOnce, closeOnce sync.Once
+	pollStarted := make(chan struct{})
+	var cancelOnce, closeOnce, pollOnce sync.Once
 	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch {
@@ -247,6 +250,7 @@ func TestKernelQueryCancellationClosesStatement(t *testing.T) {
 			cancelOnce.Do(func() { close(cancelled) })
 			_, _ = io.WriteString(w, `{}`)
 		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/statements/s"):
+			pollOnce.Do(func() { close(pollStarted) })
 			select {
 			case <-cancelled:
 				_, _ = io.WriteString(w, `{"statement_id":"s","status":{"state":"CANCELED"}}`)
@@ -282,10 +286,27 @@ func TestKernelQueryCancellationClosesStatement(t *testing.T) {
 	conn, err := db.Conn(context.Background())
 	require.NoError(t, err)
 	defer conn.Close()
-	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	_, err = conn.QueryContext(ctx, "SELECT SLOW")
-	require.ErrorIs(t, err, context.DeadlineExceeded)
+	result := make(chan error, 1)
+	go func() {
+		_, queryErr := conn.QueryContext(ctx, "SELECT SLOW")
+		result <- queryErr
+	}()
+	select {
+	case <-pollStarted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("poll did not start")
+	}
+	start := time.Now()
+	cancel()
+	select {
+	case queryErr := <-result:
+		require.ErrorIs(t, queryErr, context.Canceled)
+	case <-time.After(4 * time.Second):
+		t.Fatal("cancel did not unblock the poll")
+	}
+	require.Less(t, time.Since(start), 2*time.Second)
 	select {
 	case <-cancelled:
 	case <-time.After(time.Second):
@@ -310,8 +331,9 @@ func TestKernelProviderBadConnDoesNotReplaySubmittedStatement(t *testing.T) {
 			sessions.Add(1)
 			_, _ = io.WriteString(w, `{"session_id":"badconn-session"}`)
 		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/statements"):
-			statements.Add(1)
-			fail.Store(true)
+			if statements.Add(1) == 1 {
+				fail.Store(true)
+			}
 			_, _ = io.WriteString(w, `{"statement_id":"s","status":{"state":"RUNNING"}}`)
 		case r.Method == http.MethodDelete:
 			_, _ = io.WriteString(w, `{}`)
@@ -323,7 +345,7 @@ func TestKernelProviderBadConnDoesNotReplaySubmittedStatement(t *testing.T) {
 	srv.StartTLS()
 	defer srv.Close()
 	provider := kernelContextAuthenticator(func(r *http.Request) error {
-		if fail.Load() {
+		if fail.CompareAndSwap(true, false) {
 			return driver.ErrBadConn
 		}
 		r.Header.Set("Authorization", "Bearer test")
@@ -337,9 +359,9 @@ func TestKernelProviderBadConnDoesNotReplaySubmittedStatement(t *testing.T) {
 	defer db.Close()
 	_, err = db.ExecContext(context.Background(), "UPDATE t SET x = x + 1")
 	require.Error(t, err)
+	assert.Equal(t, int32(1), statements.Load(), "submitted statement must not be replayed")
+	assert.Equal(t, int32(1), sessions.Load(), "replay must not open a new session")
 	require.NotErrorIs(t, err, driver.ErrBadConn)
-	require.Equal(t, int32(1), statements.Load(), "submitted statement must not be replayed")
-	require.Equal(t, int32(1), sessions.Load())
 	fail.Store(false)
 }
 

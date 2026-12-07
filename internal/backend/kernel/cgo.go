@@ -161,13 +161,6 @@ func callWithContextID(id uint64, fn func() C.KernelStatusCode) error {
 	return lastError(st)
 }
 
-func detachedCallContext(ctx context.Context) context.Context {
-	if ctx == nil {
-		return context.Background()
-	}
-	return context.WithoutCancel(ctx)
-}
-
 // fireCancel dispatches a server-side cancel and reports whether the RPC was
 // actually sent. The kernel returns dispatched=false while no server statement
 // id has been observed yet (the window before the execute POST returns), and
