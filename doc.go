@@ -237,6 +237,18 @@ Kernel HTTP requests inherit the driver's ClientTimeout (900s by default). If
 that value is zero, the kernel uses its own 120s default; zero is neither
 unlimited nor an immediate timeout.
 
+WithTransport works on the kernel path too: the kernel sends every HTTP request
+of the session through the transport (SQL API, OAuth token and OIDC discovery,
+CloudFetch downloads, telemetry, feature flags), with each request's deadline as
+its context deadline. The transport then owns TLS, proxying and connection
+pooling, so WithKernelTrustedCerts, WithKernelClientCertificate,
+WithKernelSkipHostnameVerify and WithKernelProxy fail Connect with an error
+wrapping ErrInvalidKernelConfig, and the proxy environment and
+WithSkipTLSHostVerify are not applied, as on Thrift. Unlike Thrift, OAuth
+requests also use the transport. Azure service-principal tenant discovery is not
+supported with a transport, and cancelling a statement does not abort a request
+already inside it. See CONNECTION_PARAMETERS.md for details.
+
 OAuth U2M is interactive: on a cache miss, connecting launches the system browser and
 blocks until login completes or the kernel's ~120s callback timeout expires. Because
 the C ABI can't interrupt session open mid-call, a connection-context deadline is not

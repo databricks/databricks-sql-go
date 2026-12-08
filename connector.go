@@ -532,6 +532,9 @@ func WithAuthenticator(authr auth.Authenticator) ConnOption {
 
 // WithTransport sets up the transport configuration to be used by the httpclient.
 // Thrift CloudFetch downloads also use this transport, with ClientTimeout bounding each attempt.
+// On the kernel backend every HTTP request of the session, OAuth included, goes through
+// it; it cannot be combined with the WithKernel* TLS and proxy options (see
+// CONNECTION_PARAMETERS.md).
 func WithTransport(t http.RoundTripper) ConnOption {
 	return func(c *config.Config) {
 		c.Transport = t

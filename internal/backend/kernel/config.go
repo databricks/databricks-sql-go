@@ -8,6 +8,7 @@ package kernel
 
 import (
 	"fmt"
+	"net/http"
 	"time"
 )
 
@@ -81,6 +82,12 @@ type Config struct {
 	ProxyUsername    string
 	ProxyPassword    string
 	ProxyBypassHosts string
+
+	// HTTPTransport is the caller's WithTransport. When non-nil, OpenSession
+	// registers it as the kernel's host HTTP callback, so every HTTP request of
+	// the session (SQL API, OAuth, CloudFetch, telemetry, feature flags) goes
+	// through it and the kernel's own TLS and proxy settings are unused.
+	HTTPTransport http.RoundTripper
 
 	// Retry carries the driver's WithRetries backoff/attempt policy (RetryWaitMin
 	// / RetryWaitMax / RetryMax) plus the kernel-only overall retry budget. nil

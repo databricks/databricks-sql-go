@@ -306,6 +306,9 @@ func TestResolveKernelProxy(t *testing.T) {
 // starts, each with one case's proxy environment.
 const kernelProxyEnvChild = "DBSQL_TEST_KERNEL_PROXY_ENV_CHILD"
 
+// kernelProxyEnvTransport makes the child set WithTransport.
+const kernelProxyEnvTransport = "DBSQL_TEST_KERNEL_PROXY_ENV_TRANSPORT"
+
 type kernelProxyEnvResult struct {
 	URL          string `json:"url"`
 	Bypass       string `json:"bypass"`
@@ -328,6 +331,9 @@ func TestResolveKernelProxyEnvironment(t *testing.T) {
 		if explicit != "" {
 			WithKernelProxy(KernelProxy{URL: explicit, Username: "explicit-user"})(c)
 		}
+		if os.Getenv(kernelProxyEnvTransport) != "" {
+			WithTransport(http.DefaultTransport)(c)
+		}
 		var kc kernel.Config
 		err := resolveKernelProxy(c, &kc)
 		res := kernelProxyEnvResult{URL: kc.ProxyURL, Bypass: kc.ProxyBypassHosts, ExplicitUser: kc.ProxyUsername}
@@ -345,10 +351,15 @@ func TestResolveKernelProxyEnvironment(t *testing.T) {
 		name       string
 		env        map[string]string
 		explicit   string
+		transport  bool
 		want       string
 		wantBypass string
 		wantErr    bool
 	}{
+		// With WithTransport the transport owns proxying, as on Thrift: the env proxy
+		// is not passed, and an env socks4 proxy is not rejected.
+		{name: "transport: env proxy not forwarded", env: map[string]string{"HTTPS_PROXY": "http://127.0.0.1:3128"}, transport: true, want: ""},
+		{name: "transport: env socks4 not rejected", env: map[string]string{"HTTPS_PROXY": "socks4://127.0.0.1:1080"}, transport: true, want: ""},
 		{name: "no proxy env is direct", want: ""},
 		{name: "http proxy unchanged", env: map[string]string{"HTTPS_PROXY": "http://user:secret@127.0.0.1:3128"}, want: "http://user:secret@127.0.0.1:3128", wantBypass: loopbackBypass}, //nolint:gosec // G101: test literals, not real credentials
 		{name: "socks5 rewritten to socks5h", env: map[string]string{"HTTPS_PROXY": "socks5://user:secret@127.0.0.1:1080"}, want: "socks5h://user:secret@127.0.0.1:1080", wantBypass: loopbackBypass},
@@ -380,6 +391,9 @@ func TestResolveKernelProxyEnvironment(t *testing.T) {
 				cmd.Env = append(cmd.Env, k+"="+v)
 			}
 			cmd.Env = append(cmd.Env, kernelProxyEnvChild+"="+tc.explicit)
+			if tc.transport {
+				cmd.Env = append(cmd.Env, kernelProxyEnvTransport+"=1")
+			}
 			out, err := cmd.CombinedOutput()
 			if err != nil {
 				t.Fatalf("child failed: %v\n%s", err, out)

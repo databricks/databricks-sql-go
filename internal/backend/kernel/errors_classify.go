@@ -183,6 +183,19 @@ func toConnError(err error) error {
 	return ke
 }
 
+// toSessionOpenError classifies a kernel_session_open failure. With a host HTTP
+// callback (WithTransport), the kernel marks a TLS failure or a response it
+// cannot accept as a NetworkError that is not retryable: a permanent failure, so
+// it is returned without the bad-connection wrap and database/sql does not dial
+// again. Every other failure goes through toConnError, so transient failures
+// still let database/sql reconnect.
+func toSessionOpenError(err error, hostHTTP bool) error {
+	if ke, ok := err.(*KernelError); ok && hostHTTP && ke.Code == statusNetworkError && !ke.Retryable {
+		return ke
+	}
+	return toConnError(err)
+}
+
 // toStatementError classifies a kernel error on the STATEMENT path (execute and
 // result read). It NEVER returns driver.ErrBadConn: once a statement has been
 // sent, a network/unavailable failure surfaced afterward may have committed

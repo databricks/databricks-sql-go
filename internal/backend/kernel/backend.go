@@ -269,6 +269,10 @@ func (k *KernelBackend) OpenSession(ctx context.Context) error {
 	if err := k.applyProxy(cfg); err != nil {
 		return err
 	}
+	// WithTransport: the kernel sends every request through it. See applyHTTPTransport.
+	if err := k.applyHTTPTransport(cfg); err != nil {
+		return err
+	}
 
 	if err := k.applyRequestTimeout(cfg); err != nil {
 		return err
@@ -346,7 +350,7 @@ func (k *KernelBackend) OpenSession(ctx context.Context) error {
 	err := call(func() C.KernelStatusCode { return C.kernel_session_open(cfg, &sess) })
 	consumed = true
 	if err != nil {
-		return fmt.Errorf("kernel: session_open: %w", toConnError(err))
+		return fmt.Errorf("kernel: session_open: %w", toSessionOpenError(err, k.cfg.HTTPTransport != nil))
 	}
 	k.session = sess
 	k.valid = true
