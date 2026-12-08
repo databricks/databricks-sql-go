@@ -30,18 +30,13 @@ func newKernelBackend(ctx context.Context, cfg *config.Config) (backend.Backend,
 	// buildKernelConfig in kernel_config.go, unit-tested under CGO_ENABLED=0.
 	// SPOG org routing rides in HTTPPath's ?o= and is parsed kernel-side.
 	kc := buildKernelConfig(cfg, kauth)
-	// Proxy: an explicit WithKernelProxy (carried on KernelExperimental) takes
-	// precedence over the environment — an explicit proxy is a deliberate
-	// override, and consulting both would be ambiguous. Otherwise mirror the
-	// Thrift path, which uses http.ProxyFromEnvironment, by reading the same
-	// HTTP(S)_PROXY / NO_PROXY environment for the kernel. resolveKernelProxy is
-	// pure Go (untagged, in kernel_config.go) with its own unit coverage, so it
-	// (and proxyForEndpoint) resolve here rather than in buildKernelConfig.
+	// Proxy: WithTransport owns proxying; otherwise an explicit WithKernelProxy is
+	// used verbatim; otherwise the kernel asks Go for every destination, which
+	// answers with http.ProxyFromEnvironment as on the Thrift path.
+	// resolveKernelProxy is pure Go (untagged, in kernel_proxy.go) with its own
+	// unit coverage.
 	if err := resolveKernelProxy(cfg, &kc); err != nil {
 		return nil, err
 	}
 	return kernel.New(kc), nil
 }
-
-// proxyForEndpoint (pure Go, no kernel dependency) lives in kernel_proxy.go so
-// its test runs in the default CGO_ENABLED=0 build.

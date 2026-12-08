@@ -273,13 +273,22 @@ WithKernel* prefix marks them experimental):
   - WithKernelSkipHostnameVerify() skips only the hostname check while keeping chain
     validation (finer-grained than WithSkipTLSHostVerify).
   - WithKernelProxy(KernelProxy{URL, Username, Password, BypassHosts}) sets an explicit
-    HTTP proxy, overriding the HTTP(S)_PROXY / NO_PROXY environment the kernel path
-    otherwise mirrors. The fields are named (not positional) so the four same-typed
-    strings can't be transposed at the call site. Use it for the advanced fields the
-    env-var path can't express: a structured bypass (no-proxy) list, or basic-auth
-    credentials supplied out of band rather than embedded in the URL. An explicit proxy
-    takes precedence over the environment; empty credentials / bypass are passed to the
-    kernel as unset, and a malformed URL is rejected at connect.
+    HTTP proxy, overriding the HTTP(S)_PROXY / NO_PROXY environment that the kernel path
+    otherwise follows. Without it (and without WithTransport), the kernel asks the
+    driver about each destination it connects to, and the driver answers with
+    http.ProxyFromEnvironment for that destination, exactly as on Thrift. A
+    destination the kernel cannot route that way (a socks4, socks4a or other
+    unsupported proxy scheme, or a proxy variable Go cannot parse) fails instead of
+    connecting directly. Hosts the server hands out (CloudFetch links, identity
+    provider hosts, redirect targets) are matched case-insensitively, so an
+    upper-case LOCALHOST there connects directly where Thrift proxies it. As on
+    Thrift, the proxy environment is read once per process; changing it while the
+    process runs is not supported. The fields are named (not positional) so the four
+    same-typed strings can't be transposed at the call site. Use it for the advanced
+    fields the env-var path can't express: a structured bypass (no-proxy) list, or
+    basic-auth credentials supplied out of band rather than embedded in the URL. An
+    explicit proxy takes precedence over the environment; empty credentials / bypass are
+    passed to the kernel as unset, and a malformed URL is rejected at connect.
   - WithKernelRetryOverallTimeout(d) sets the cumulative retry budget across all
     attempts — the 4th retry knob, alongside the backoff bounds and max attempts
     carried by the backend-neutral WithRetries (also honored on the kernel path). It

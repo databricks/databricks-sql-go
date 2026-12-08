@@ -431,6 +431,56 @@ KernelStatusCode kernel_http_response_write_body(KernelHttpResponse* response,
 KernelStatusCode kernel_http_response_set_error(KernelHttpResponse* response, int32_t kind,
                                                 const char* message);
 
+/* Host proxy resolver. When set, the host decides the proxy for every
+ * connection of the session: SQL API, OAuth (discovery, token, refresh),
+ * CloudFetch downloads, telemetry, feature flags, Volume file transfers, Azure
+ * tenant discovery and each redirect hop. The kernel calls `callback` with the
+ * destination as `scheme://host[:port]/` (host lower-cased, a trailing dot
+ * kept; the port only when the URL has one) the first time the session
+ * connects to that scheme, host and port. The kernel keeps that answer (direct,
+ * proxy or refusal) and uses it for every later connection and request to the
+ * same scheme, host and port for the life of the session; concurrent first
+ * requests wait for the one call. The answer for a destination must not change
+ * during a session: a host whose answer changes gets its first answer. The
+ * proxy environment variables are not read while a resolver is set.
+ *
+ * The callback calls exactly one of the kernel_proxy_answer_* setters and
+ * returns 0: set_direct connects to the destination, set_proxy connects only
+ * to that proxy (http, https, socks4, socks4a, socks5 or socks5h; credentials
+ * as URL userinfo; CONNECT for https destinations), set_refusal refuses it.
+ * The request fails closed, with no connection and no lookup of the
+ * destination, when the answer is a refusal, a proxy URL the kernel cannot
+ * use, missing, set more than once or rejected by a setter, or when the
+ * callback returns non-zero. Such a failure is the destination's cached
+ * decision and is not retried; its error names the destination's origin and
+ * the reason of that decision, cut to 1024 bytes (never the proxy URL), so the
+ * reason must not contain credentials.
+ *
+ * The callback runs on the kernel's async workers, possibly concurrently, on
+ * the connect path: it must be fast, must not block and must not call kernel
+ * entry points other than kernel_proxy_answer_*. The setters copy their input;
+ * the answer pointer is valid only while the callback runs and a setter
+ * rejects NULL and strings with CR or LF (InvalidArgument). Opening fails with
+ * KernelStatusCode_InvalidArgument when kernel_session_config_set_proxy or
+ * kernel_session_config_set_http_callback is also set. `release` (may be NULL)
+ * is called exactly once with `user_data` when the kernel no longer needs it:
+ * after the session is closed and dropped (which can be after
+ * kernel_session_close returns, once background clean-up requests finish), when
+ * the open fails, when the config is freed without opening, or when a later
+ * set_proxy_resolver call replaces this one. A rejected call (NULL config or
+ * callback) returns KernelStatusCode_InvalidArgument and does not release. */
+typedef struct KernelProxyAnswer KernelProxyAnswer;
+typedef int32_t (*KernelProxyResolverCallback)(void* user_data, const char* url,
+                                               KernelProxyAnswer* answer);
+typedef void (*KernelProxyResolverReleaseCallback)(void* user_data);
+KernelStatusCode kernel_session_config_set_proxy_resolver(KernelSessionConfig* config,
+                                                          KernelProxyResolverCallback callback,
+                                                          KernelProxyResolverReleaseCallback release,
+                                                          void* user_data);
+KernelStatusCode kernel_proxy_answer_set_direct(KernelProxyAnswer* answer);
+KernelStatusCode kernel_proxy_answer_set_proxy(KernelProxyAnswer* answer, const char* proxy_url);
+KernelStatusCode kernel_proxy_answer_set_refusal(KernelProxyAnswer* answer, const char* reason);
+
 /* Optional SP-wide Workload Identity Federation client id used by mandatory
  * token exchange. Unset selects BYOT / account-wide WIF. */
 KernelStatusCode

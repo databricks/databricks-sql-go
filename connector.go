@@ -794,21 +794,21 @@ type KernelProxy struct {
 	Username string
 	Password string
 	// BypassHosts is an optional comma-separated no-proxy host list, passed to the
-	// kernel verbatim. It replaces the environment path's bypass list, which the driver
-	// translates from NO_PROXY. Empty means unset.
+	// kernel verbatim and matched by the kernel's rules. It replaces NO_PROXY, which
+	// without WithKernelProxy Go applies per destination. Empty means unset.
 	BypassHosts string
 }
 
 // WithKernelProxy configures an explicit HTTP or SOCKS proxy for the kernel backend, with
 // optional out-of-band credentials (basic auth for an HTTP proxy, RFC 1929 for SOCKS5)
 // and a comma-separated bypass (no-proxy) host list. It overrides the HTTP(S)_PROXY /
-// NO_PROXY environment the kernel path otherwise mirrors from the Thrift path.
+// NO_PROXY environment, which the kernel path otherwise follows as Go decides it per
+// destination, as on the Thrift path.
 //
 // Use this instead of the proxy environment when you need what the env-var path
 // can't express: a bypass list in the kernel's own matching rules, passed verbatim
-// (the env path translates NO_PROXY into that list, approximating Go's rules for
-// hosts other than the warehouse), or credentials supplied out of band rather than
-// embedded in the URL userinfo.
+// (the environment path uses Go's NO_PROXY rules instead), or credentials supplied
+// out of band rather than embedded in the URL userinfo.
 // KernelProxy.Username / Password / BypassHosts may be empty (passed to the kernel
 // as NULL, i.e. unset). An empty KernelProxy.URL is a no-op — the environment-derived
 // proxy, if any, stays in effect. A malformed URL is rejected at connect
