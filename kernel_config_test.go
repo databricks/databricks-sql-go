@@ -25,11 +25,8 @@ type nonPATAuth struct{}
 func (nonPATAuth) Authenticate(*http.Request) error { return nil }
 
 // fakeM2MAuth / fakeU2MAuth implement the credential-provider interfaces the kernel
-// backend asserts on. Used instead of the real m2m/u2m authenticators in unit tests
-// because the real u2m.NewAuthenticator does live OIDC discovery at construction
-// (needs a resolvable host); the kernel only needs the interface, so a fake is both
-// sufficient and hermetic. The real authenticators' method implementations are
-// trivial field returns (verified in auth/oauth/{m2m,u2m}).
+// backend asserts on; the kernel only needs the interface, so these fakes are
+// sufficient for the config validation tests.
 type fakeM2MAuth struct {
 	id, secret string
 	scopes     []string

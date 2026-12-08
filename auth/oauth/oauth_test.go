@@ -11,6 +11,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"golang.org/x/oauth2"
 )
@@ -340,5 +341,29 @@ func TestGetEndpointUsesSuppliedHTTPClient(t *testing.T) {
 	}
 	if endpoint.TokenURL != tokenURL {
 		t.Fatalf("TokenURL = %q, want %q", endpoint.TokenURL, tokenURL)
+	}
+}
+
+func TestDiscoveryClientTimeout(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		timeout time.Duration
+		want    time.Duration
+	}{
+		{"no timeout", 0, hostConfigTimeout},
+		{"shorter timeout", time.Second, time.Second},
+		{"longer timeout", time.Minute, hostConfigTimeout},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			original := &http.Client{Timeout: tc.timeout}
+			ctx := context.WithValue(context.Background(), oauth2.HTTPClient, original)
+			got := discoveryClient(ctx)
+			if got.Timeout != tc.want || original.Timeout != tc.timeout || got == original {
+				t.Fatalf("discovery timeout = %v, original = %v, same client = %v", got.Timeout, original.Timeout, got == original)
+			}
+		})
+	}
+	if got := discoveryClient(context.Background()); got.Timeout != hostConfigTimeout {
+		t.Fatalf("default discovery timeout = %v", got.Timeout)
 	}
 }

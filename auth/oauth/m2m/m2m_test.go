@@ -200,3 +200,22 @@ func TestWithTokenRequestTimeout(t *testing.T) {
 		assert.Equal(t, 5*time.Second, c.Timeout)
 	})
 }
+
+func TestWithHTTPClientPreservesExistingM2MState(t *testing.T) {
+	c := NewAuthenticator("id", "secret", "test.cloud.databricks.com").(*authClient)
+	first, second := &http.Client{}, &http.Client{}
+	require.Same(t, c, c.WithHTTPClient(first))
+	c.discoveryStarted = true
+	c.tokenSource = oauth2.StaticTokenSource(&oauth2.Token{AccessToken: "existing-token", TokenType: "Bearer"})
+	require.Same(t, c, c.WithHTTPClient(second))
+	require.Same(t, first, c.httpClient)
+	for i := 0; i < 2; i++ {
+		req := newRequest(t)
+		require.NoError(t, c.Authenticate(req))
+		assert.Equal(t, "Bearer existing-token", req.Header.Get("Authorization"))
+	}
+
+	used := &authClient{discoveryStarted: true}
+	used.WithHTTPClient(first)
+	assert.Nil(t, used.httpClient)
+}

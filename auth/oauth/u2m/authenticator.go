@@ -54,28 +54,53 @@ func NewAuthenticator(hostName string, timeout time.Duration) (auth.Authenticato
 		return nil, errors.New("unhandled cloud type: " + cloud.String())
 	}
 
-	// Get an oauth2 config
-	config, err := GetConfig(context.Background(), hostName, clientID, "", redirectURL, nil)
-	if err != nil {
-		return nil, fmt.Errorf("unable to generate oauth2.Config: %w", err)
-	}
-
-	tsp, err := GetTokenSourceProvider(context.Background(), config, timeout)
-
+	// Discovery is deferred to the first Authenticate so that WithHTTPClient can
+	// supply the caller's client (custom CA, proxy) before the first request.
 	return &u2mAuthenticator{
-		clientID: clientID,
-		hostName: hostName,
-		tsp:      tsp,
-	}, err
+		clientID:    clientID,
+		hostName:    hostName,
+		redirectURL: redirectURL,
+		timeout:     timeout,
+	}, nil
 }
 
 type u2mAuthenticator struct {
-	clientID string
-	hostName string
+	clientID    string
+	hostName    string
+	redirectURL string
+	timeout     time.Duration
+	// httpClient is the caller-configured client for discovery, the code exchange
+	// and refreshes; nil keeps the default client.
+	httpClient       *http.Client
+	discoveryStarted bool
 	// scopes      []string
 	tokenSource oauth2.TokenSource
 	tsp         *tokenSourceProvider
 	mx          sync.Mutex
+}
+
+// WithHTTPClient configures a shared authenticator before its first discovery.
+// The first client wins, including when discovery has already started without one.
+func (c *u2mAuthenticator) WithHTTPClient(client *http.Client) auth.Authenticator {
+	c.mx.Lock()
+	defer c.mx.Unlock()
+	if client != nil && c.httpClient == nil && !c.discoveryStarted {
+		c.httpClient = client
+	}
+	return c
+}
+
+// newTokenSourceProvider runs OAuth discovery with the authenticator's client.
+func (c *u2mAuthenticator) newTokenSourceProvider() (*tokenSourceProvider, error) {
+	ctx := context.Background()
+	if c.httpClient != nil {
+		ctx = context.WithValue(ctx, oauth2.HTTPClient, c.httpClient)
+	}
+	config, err := GetConfig(ctx, c.hostName, c.clientID, "", c.redirectURL, nil)
+	if err != nil {
+		return nil, fmt.Errorf("unable to generate oauth2.Config: %w", err)
+	}
+	return GetTokenSourceProvider(ctx, config, c.timeout)
 }
 
 // U2MClientID exposes the cloud-inferred OAuth client id, keeping
@@ -109,6 +134,15 @@ func (c *u2mAuthenticator) Authenticate(r *http.Request) error {
 		return nil
 	}
 
+	if c.tsp == nil {
+		c.discoveryStarted = true
+		tsp, err := c.newTokenSourceProvider()
+		if err != nil {
+			return fmt.Errorf("unable to get token source: %w", err)
+		}
+		c.tsp = tsp
+	}
+
 	tokenSource, err := c.tsp.GetTokenSource()
 	if err != nil {
 		return fmt.Errorf("unable to get token source: %w", err)
@@ -139,6 +173,8 @@ type tokenSourceProvider struct {
 	authDoneCh  chan authResponse
 	redirectURL *url.URL
 	config      oauth2.Config
+	// ctx carries the caller's HTTP client into the code exchange and token refreshes.
+	ctx context.Context
 }
 
 func (tsp *tokenSourceProvider) GetTokenSource() (oauth2.TokenSource, error) {
@@ -186,7 +222,7 @@ func (tsp *tokenSourceProvider) GetTokenSource() (oauth2.TokenSource, error) {
 		fmt.Println("Unable to open browser automatically. Please open manually: ", loginURL)
 	}
 
-	ctx := context.Background()
+	ctx := tsp.ctx
 	// Wait for callback to be received, Wait for either the callback to finish, SIGINT to be received or up to 2 minutes
 	select {
 	case authResponse := <-tsp.authDoneCh:
@@ -271,6 +307,7 @@ func GetTokenSourceProvider(ctx context.Context, config oauth2.Config, timeout t
 		authDoneCh:  authDoneCh,
 		redirectURL: u,
 		config:      config,
+		ctx:         ctx,
 	}
 
 	f := func() { http.Handle(u.Path, tsp) }
