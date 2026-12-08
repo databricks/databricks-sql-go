@@ -3,6 +3,7 @@ package tokenprovider
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -17,8 +18,16 @@ import (
 
 const (
 	federationRefreshThreshold = 5 * time.Minute
-	fallbackRetryInterval      = 5 * time.Minute
-	defaultExchangedTokenTTL   = time.Hour
+	// fallbackRetryInterval is how long to wait before re-attempting an
+	// exchange the server rejected.
+	fallbackRetryInterval = 5 * time.Minute
+	// transientRetryInterval is how long to wait before re-attempting an
+	// exchange that failed for a transient reason (429, 5xx, a network error).
+	transientRetryInterval = 30 * time.Second
+	// federationExpiryMargin is how close to its expiry an exchanged token is
+	// still served after its refresh failed.
+	federationExpiryMargin   = 30 * time.Second
+	defaultExchangedTokenTTL = time.Hour
 )
 
 type federationCache struct {
@@ -28,6 +37,35 @@ type federationCache struct {
 	retryAt       time.Time
 	subjectExpiry time.Time
 	expiresAt     time.Time
+	// refreshRetryAt is set when a refresh of this exchanged token failed: the
+	// token is served until then (or until it expires) without a new attempt.
+	refreshRetryAt time.Time
+}
+
+// errExchangeTransport marks an exchange that failed before a response arrived.
+var errExchangeTransport = errors.New("request failed")
+
+// exchangeStatusError is a non-200 response from the token endpoint.
+type exchangeStatusError struct {
+	status int
+	body   string
+}
+
+func (e *exchangeStatusError) Error() string {
+	return fmt.Sprintf("exchange failed with status %d: %s", e.status, e.body)
+}
+
+// exchangeRetryInterval is how long to wait before re-attempting a failed
+// exchange: transient failures are retried soon, rejections are not.
+func exchangeRetryInterval(err error) time.Duration {
+	var status *exchangeStatusError
+	if errors.As(err, &status) && (status.status == http.StatusTooManyRequests || status.status >= 500) {
+		return transientRetryInterval
+	}
+	if errors.Is(err, errExchangeTransport) {
+		return transientRetryInterval
+	}
+	return fallbackRetryInterval
 }
 
 type exchangeFlight struct {
@@ -150,23 +188,37 @@ retry:
 	fallback := err != nil
 	var token *Token
 	var expiresAt time.Time
-	if fallback {
-		logger.Warn().Err(err).Msg("federation provider: token exchange failed, using original token")
-	} else {
+	if !fallback {
 		token, expiresAt = result.token, result.expiresAt
 		logger.Debug().Msg("federation provider: token exchange successful")
 	}
 
 	p.mu.Lock()
+	current := p.activeFlight == flight && p.currentSubject == subject
+	cancelled := fallback && ctx.Err() != nil
+	keptExchange := false
+	if fallback && current && !cancelled {
+		// A failed refresh must not discard an exchanged token that still works:
+		// keep serving it and re-attempt the refresh later.
+		if c := p.cache; c != nil && !c.fallback && c.subject == subject && p.now().Before(c.expiresAt.Add(-federationExpiryMargin)) {
+			c.refreshRetryAt = p.now().Add(exchangeRetryInterval(err))
+			token, fallback, keptExchange = cloneFederationToken(c.token), false, true
+		}
+	}
+	if keptExchange {
+		logger.Warn().Err(err).Msg("federation provider: token refresh failed, keeping the current exchanged token")
+	} else if fallback {
+		logger.Warn().Err(err).Msg("federation provider: token exchange failed, using original token")
+	}
 	flight.token, flight.fallback = cloneFederationToken(token), fallback
-	flight.cancelled = fallback && ctx.Err() != nil
-	if p.activeFlight == flight && p.currentSubject == subject {
+	flight.cancelled = cancelled
+	if current {
 		p.activeFlight = nil
 		// A caller's cancellation should not suppress another caller's exchange.
-		if ctx.Err() == nil {
+		if ctx.Err() == nil && !keptExchange {
 			entry := &federationCache{subject: subject, token: cloneFederationToken(token), fallback: fallback, expiresAt: expiresAt}
 			if fallback {
-				entry.retryAt = p.now().Add(fallbackRetryInterval)
+				entry.retryAt = p.now().Add(exchangeRetryInterval(err))
 				entry.subjectExpiry = subjectExpiry(baseToken)
 			}
 			p.cache = entry
@@ -184,7 +236,8 @@ retry:
 }
 
 // cacheValid is called with p.mu held. Fallbacks are bounded by both the retry
-// interval and the subject's expiry; successful exchanges use their own expiry.
+// interval and the subject's expiry; successful exchanges use their own expiry,
+// and after a failed refresh are served until the refresh is due again.
 func (p *FederationProvider) cacheValid(subject *Token) bool {
 	now := p.now()
 	if p.cache.fallback {
@@ -197,7 +250,10 @@ func (p *FederationProvider) cacheValid(subject *Token) bool {
 		}
 		return expiry.IsZero() || now.Before(expiry.Add(-federationRefreshThreshold))
 	}
-	return now.Before(p.cache.expiresAt.Add(-federationRefreshThreshold))
+	if now.Before(p.cache.expiresAt.Add(-federationRefreshThreshold)) {
+		return true
+	}
+	return now.Before(p.cache.refreshRetryAt) && now.Before(p.cache.expiresAt.Add(-federationExpiryMargin))
 }
 
 func cloneFederationToken(token *Token) *Token {
@@ -306,17 +362,17 @@ func (p *FederationProvider) tryTokenExchange(ctx context.Context, subjectToken 
 	// Make request
 	resp, err := p.httpClient.Do(req) //nolint:gosec // G704: URL is from trusted configuration
 	if err != nil {
-		return nil, fmt.Errorf("request failed: %w", err)
+		return nil, fmt.Errorf("%w: %w", errExchangeTransport, err)
 	}
 	defer resp.Body.Close() //nolint:errcheck
 
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return nil, fmt.Errorf("failed to read response: %w", err)
+		return nil, fmt.Errorf("%w: failed to read response: %w", errExchangeTransport, err)
 	}
 
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("exchange failed with status %d: %s", resp.StatusCode, string(body))
+		return nil, &exchangeStatusError{status: resp.StatusCode, body: string(body)}
 	}
 
 	// Parse response

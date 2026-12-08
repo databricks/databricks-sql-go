@@ -151,6 +151,70 @@ func TestFederationCacheFallbackAndRetry(t *testing.T) {
 	require.EqualValues(t, 2, calls.Load())
 }
 
+func TestFederationCacheTransientFailureRetriesSooner(t *testing.T) {
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if calls.Add(1) == 1 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		_, _ = fmt.Fprint(w, `{"access_token":"success","expires_in":3600}`)
+	}))
+	defer server.Close()
+	subject := federationJWT(t, "a", now.Add(3*time.Hour))
+	p := NewFederationProvider(NewStaticTokenProvider(subject), server.URL)
+	p.now = func() time.Time { return now }
+	require.Equal(t, subject, getFederationToken(t, p).AccessToken)
+	now = now.Add(transientRetryInterval - time.Second)
+	require.Equal(t, subject, getFederationToken(t, p).AccessToken)
+	require.EqualValues(t, 1, calls.Load())
+	now = now.Add(time.Second)
+	require.Equal(t, "success", getFederationToken(t, p).AccessToken)
+	require.EqualValues(t, 2, calls.Load())
+}
+
+func TestFederationCacheRetryIntervals(t *testing.T) {
+	require.Equal(t, transientRetryInterval, exchangeRetryInterval(&exchangeStatusError{status: http.StatusTooManyRequests}))
+	require.Equal(t, transientRetryInterval, exchangeRetryInterval(&exchangeStatusError{status: http.StatusBadGateway}))
+	require.Equal(t, transientRetryInterval, exchangeRetryInterval(fmt.Errorf("%w: dial failed", errExchangeTransport)))
+	require.Equal(t, fallbackRetryInterval, exchangeRetryInterval(&exchangeStatusError{status: http.StatusBadRequest}))
+	require.Equal(t, fallbackRetryInterval, exchangeRetryInterval(fmt.Errorf("failed to parse response")))
+}
+
+func TestFederationCacheFailedRefreshKeepsExchangedToken(t *testing.T) {
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := calls.Add(1)
+		if n == 2 {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		_, _ = fmt.Fprintf(w, `{"access_token":"exchange-%d","expires_in":600}`, n)
+	}))
+	defer server.Close()
+	subject := federationJWT(t, "a", now.Add(3*time.Hour))
+	p := NewFederationProvider(NewStaticTokenProvider(subject), server.URL)
+	p.now = func() time.Time { return now }
+	require.Equal(t, "exchange-1", getFederationToken(t, p).AccessToken)
+	// Inside the refresh threshold the refresh is attempted and fails. The
+	// exchanged token has 4 minutes left, so it is served, not the subject.
+	now = now.Add(6 * time.Minute)
+	kept := getFederationToken(t, p)
+	require.Equal(t, "exchange-1", kept.AccessToken)
+	require.EqualValues(t, 2, calls.Load())
+	kept.AccessToken = "mutated"
+	// The failed refresh is not re-attempted on every call.
+	now = now.Add(3 * time.Minute)
+	require.Equal(t, "exchange-1", getFederationToken(t, p).AccessToken)
+	require.EqualValues(t, 2, calls.Load())
+	// Once the exchanged token is about to expire, the exchange runs again.
+	now = now.Add(time.Minute)
+	require.Equal(t, "exchange-3", getFederationToken(t, p).AccessToken)
+	require.EqualValues(t, 3, calls.Load())
+}
+
 func TestFederationCacheCancelledExchangeIsNotCached(t *testing.T) {
 	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	started := make(chan struct{})
@@ -231,10 +295,20 @@ func TestFederationCacheConcurrentCoalescing(t *testing.T) {
 		}()
 	}
 	<-started
+	// One caller is known to have joined the in-flight exchange before it
+	// completes, so the shared result and its copy are always exercised.
+	waiterCtx := &notifiedContext{Context: context.Background(), waiting: make(chan struct{})}
+	waiter := make(chan *Token, 1)
+	go func() { token, _ := p.GetToken(waiterCtx); waiter <- token }()
+	<-waiterCtx.waiting
 	close(release)
+	joined := <-waiter
+	require.Equal(t, "success", joined.AccessToken)
+	joined.AccessToken = "mutated"
 	for i := 0; i < n; i++ {
 		require.Equal(t, "success", <-results)
 	}
+	require.Equal(t, "success", getFederationToken(t, p).AccessToken)
 	require.EqualValues(t, 1, calls.Load())
 }
 
