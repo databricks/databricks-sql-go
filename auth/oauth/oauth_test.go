@@ -2,11 +2,17 @@ package oauth
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
 	"strings"
 	"testing"
+
+	"golang.org/x/oauth2"
 )
 
 func TestInferCloudFromHost(t *testing.T) {
@@ -278,4 +284,61 @@ func TestFetchHostMetadata_failuresFallBack(t *testing.T) {
 			t.Fatal("ok=true on unreachable host, want false (fallback)")
 		}
 	})
+}
+
+// TestGetEndpointUsesSuppliedHTTPClient covers a workspace that needs a custom
+// CA: discovery must use the client the caller supplies through the context. The
+// process default transport here does not trust the test server's certificate,
+// so a regression shows up as "x509: certificate signed by unknown authority".
+func TestGetEndpointUsesSuppliedHTTPClient(t *testing.T) {
+	const host = "test.cloud.databricks.com"
+	const tokenURL = "https://" + host + "/oidc/v1/token"
+
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/.well-known/databricks-config":
+			fmt.Fprintf(w, `{"oidc_endpoint":"https://%s/oidc"}`, host)
+		case "/oidc/.well-known/openid-configuration":
+			fmt.Fprintf(w, `{"issuer":"https://%s/oidc","authorization_endpoint":"https://%s/oidc/v1/authorize","token_endpoint":%q}`,
+				host, host, tokenURL)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	srv.StartTLS()
+	t.Cleanup(srv.Close)
+
+	// Route every hostname to the test server. ServerName matches the certificate
+	// that httptest generates for example.com.
+	dial := func(ctx context.Context, network, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, network, srv.Listener.Addr().String())
+	}
+
+	defaultTransport := &http.Transport{
+		DialContext:     dial,
+		TLSClientConfig: &tls.Config{ServerName: "example.com"}, //nolint:gosec // test server certificate
+	}
+	originalDefault := http.DefaultTransport
+	http.DefaultTransport = defaultTransport
+	t.Cleanup(func() {
+		http.DefaultTransport = originalDefault
+		defaultTransport.CloseIdleConnections()
+	})
+
+	roots := x509.NewCertPool()
+	roots.AddCert(srv.Certificate())
+	callerTransport := &http.Transport{
+		DialContext:     dial,
+		TLSClientConfig: &tls.Config{RootCAs: roots, ServerName: "example.com", MinVersion: tls.VersionTLS12}, //nolint:gosec // test server certificate
+	}
+	t.Cleanup(callerTransport.CloseIdleConnections)
+
+	ctx := context.WithValue(context.Background(), oauth2.HTTPClient, &http.Client{Transport: callerTransport})
+	endpoint, err := GetEndpoint(ctx, host)
+	if err != nil {
+		t.Fatalf("GetEndpoint did not use the supplied HTTP client: %v", err)
+	}
+	if endpoint.TokenURL != tokenURL {
+		t.Fatalf("TokenURL = %q, want %q", endpoint.TokenURL, tokenURL)
+	}
 }
