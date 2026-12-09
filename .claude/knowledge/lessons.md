@@ -1,6 +1,6 @@
 # Lessons
 
-<!-- distilled-through: 2026-11-18 -->
+<!-- distilled-through: 2026-12-09 -->
 
 ## Configuration and authentication
 - L-0001 (1×, #446): Verify kernel session parameters and proxies separately from Thrift: kernel allowlists configuration keys and supports HTTP(S) proxies, while Thrift may accept additional keys/schemes.
@@ -25,6 +25,9 @@
 - L-0020 (1×, #556): Check integer duration values against MinInt64/unit and MaxInt64/unit before multiplication; report overflow with the parameter name.
 - L-0060 [phase=review] (1×, #566): Kernel applies case variants of client-only session-conf keys in sorted byte order, so the canonical lowercase key wins; check pinned session.rs before flagging map-order nondeterminism.
 - L-0061 (1×, #566): Forwarding a formerly inert option to a backend is a behavior change: label it so in CHANGELOG, explain the effect of existing tuned values, and test set values, not only unset.
+- L-0097 (1×, #607): Kernel takes one proxy plus a host-only bypass list: give the warehouse Go's exact ProxyFromEnvironment decision, route storage/OAuth via HTTPS_PROXY, document lossy NO_PROXY mapping, and test per-destination decisions.
+- L-0098 (1×, #607): Reject an unsupported proxy scheme lazily, only when a destination's routing selects it; test a NO_PROXY-bypassed warehouse succeeding.
+- L-0099 (1×, #607): Read HTTP(S)_PROXY/NO_PROXY once via sync.Once alongside http.ProxyFromEnvironment's cached snapshot, so decisions agree; document that later env changes are ignored.
 
 ## Native boundaries and lifecycle
 - L-0021 (1×, #450): Never place fabricated Go pointers or cgo.Handle values into C pointer slots. Use NULL with a global sink or a real C allocation.
@@ -36,7 +39,7 @@
 - L-0027 (1×, #479): Verify errors.Is/errors.As through the production-shaped wrapping chain; bare-sentinel fakes do not test real error matching.
 - L-0028 (1×, #484): Handle lifetime independence across cgo objects must be confirmed against the pinned kernel ABI/tests and recorded as a load-bearing ownership assumption.
 - L-0029 (1×, #484): Pin Go constants mirrored from C macros with compile-time drift assertions rather than optional tagged runtime tests.
-- L-0030 (2×, #497): New ABI symbols require released bindings pins in go.mod/go.sum, not only KERNEL_REV. Hand-mirrored layouts must match the published header field order, types and size.
+- L-0030 (3×, #625 #497): New ABI symbols require released bindings pins in go.mod/go.sum, not only KERNEL_REV. Replace checked-in include/databricks_kernel.h byte-for-byte at that rev in the same PR; hand-mirrored layouts must match its field order, types, size.
 - L-0031 (1×, #496): Keep ABI/header/pin migrations focused enough to verify binding compatibility and bisect independently of feature behavior.
 - L-0032 (1×, #496): Shared singleflight fetches need detached, bounded contexts; individual waiters honor their own cancellation without aborting shared work.
 - L-0033 (1×, #295 #371): Result downloads deliberately outlive QueryContext cancellation. Preserve the detached rows-fetch contract and bound downloads with explicit timeouts/client options.
@@ -57,18 +60,23 @@
 - L-0044 (1×, #457): Telemetry duration units follow receiver schema: bare names are seconds, and _ms/_millis names are milliseconds.
 - L-0045 (2×, #440): Publish real dependency versions: replace directives do not apply downstream, and module graph resolution requires every go.mod dependency regardless of build tags.
 - L-0046 (1×, #440): Verification, checksum and lint gates must propagate failures; do not hide them with unconditional success.
-- L-0047 (2×, #463 #440 #469): Confirm which archive the build links. Default kernel builds use published bindings; local source builds need explicit go.work/replace routing, and KERNEL_REV alone does not ship native behavior.
+- L-0047 (3×, #607 #463 #440): Confirm which archive the build links. Default kernel builds use published bindings; local source builds need go.work/replace routing. KERNEL_REV alone ships nothing, and tests through storing C setters don't prove native support.
 - L-0048 (1×, #516): Linter fixes must preserve production pointer/value error types; use interface-typed test variables or narrowly justified suppressions.
 - L-0049 (1×, #516): Fork CI without registry credentials must install tools from prebuilt releases rather than go install; keep fork-behavior comments accurate.
 - L-0050 (1×, #525): Allocation/performance changes need AllocsPerRun assertions or benchmarks; output parity alone cannot detect a performance regression.
-- L-0051 (2×, #526 #534 #464): Make targeted go get updates and preserve deliberate indirect security pins/hashes and require-block layout. Revalidate suppressions on tagged/untagged graphs and document security versions/advisories.
+- L-0051 (3×, #625 #534 #526): Make targeted go get updates; delete stale go.sum lines by hand rather than go mod tidy, preserving deliberate indirect security pins/hashes and require-block layout. Revalidate suppressions on tagged/untagged graphs; document advisories.
 - L-0052 (1×, #527): Fast paths need byte/error parity against the original over exhaustive/random inputs and proof the fast path runs; keep expensive sweeps out of short tests.
 - L-0053 (1×, #536): Prove no-storage-egress behavior through a workspace-only CONNECT proxy, asserting complete results and zero blocked attempts.
 - L-0054 (2×, #559 #558 #555): Join test goroutines with bounded cleanup and context cancellation. Synchronize with channels and report callback failures without FailNow/Fatal from foreign goroutines.
 - L-0055 (1×, #561): Root Go files must remain package dbsql/dbsql_test even behind tags; declare developer tools with the go.mod tool directive.
+- L-0100 (1×, #609): CI uses setup-go go-version-file: go.mod, a minimum-version lane with GOTOOLCHAIN=local, and cache keys from the resolved setup-go go-version output.
 
 ## Bot workflow
 - L-0056 (1×, #442): Use concrete serving-endpoints/model/invocations MODEL_ENDPOINT URLs; anthropic/invocations produces an invalid translated CLI route.
 - L-0057 (1×, #442): Schedule plus workflow_dispatch workflows should declare numeric knobs as strings and parse them downstream.
 - L-0058 (2×, #442): Omit unused prompt-file config keys instead of referencing missing files; explicitly unignore and seed any required tracked file under ignored directories.
 - L-0059 (4×, log:2026-10-21): Reuse completed inspections, report unavailable native/E2E environments promptly, and distinguish skipped coverage or compile failures from assertion-based reproduction. Add runnable unit coverage where possible.
+
+## Release process
+- L-0101 (1×, #625): When upgrading the kernel across versions, read every intermediate kernel CHANGELOG and record each user-visible behavior change and opt-out env var once in the driver CHANGELOG.
+- L-0102 (1×, #626): Cutting a release moves Unreleased CHANGELOG bullets verbatim with PR links, edits only wording that must change, and deletes empty Unreleased subheadings.
