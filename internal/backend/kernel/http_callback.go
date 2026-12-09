@@ -44,6 +44,7 @@ const (
 	_ = uint(int(hostErrorConnect)-int(C.KernelHttpErrorKind_Connect)) | uint(int(C.KernelHttpErrorKind_Connect)-int(hostErrorConnect))
 	_ = uint(int(hostErrorTimeout)-int(C.KernelHttpErrorKind_Timeout)) | uint(int(C.KernelHttpErrorKind_Timeout)-int(hostErrorTimeout))
 	_ = uint(int(hostErrorTLS)-int(C.KernelHttpErrorKind_Tls)) | uint(int(C.KernelHttpErrorKind_Tls)-int(hostErrorTLS))
+	_ = uint(int(hostErrorPermanent)-int(C.KernelHttpErrorKind_Permanent)) | uint(int(C.KernelHttpErrorKind_Permanent)-int(hostErrorPermanent))
 )
 
 // liveHTTPBridges counts bridges registered with the kernel and not yet

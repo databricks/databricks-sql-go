@@ -27,14 +27,16 @@ import (
 
 // hostErrorKind mirrors the C ABI's KernelHttpErrorKind (asserted in
 // http_callback.go). The kind decides the kernel's retry: connect is retried for
-// every request, timeout and other only for idempotent ones, tls never.
+// every request, timeout and other only for idempotent ones, tls and permanent
+// never.
 type hostErrorKind int32
 
 const (
-	hostErrorOther   hostErrorKind = 0
-	hostErrorConnect hostErrorKind = 1
-	hostErrorTimeout hostErrorKind = 2
-	hostErrorTLS     hostErrorKind = 3
+	hostErrorOther     hostErrorKind = 0
+	hostErrorConnect   hostErrorKind = 1
+	hostErrorTimeout   hostErrorKind = 2
+	hostErrorTLS       hostErrorKind = 3
+	hostErrorPermanent hostErrorKind = 4
 )
 
 // hostRequest is one kernel HTTP request, copied out of the C ABI.
@@ -108,11 +110,16 @@ func (b *httpBridge) do(req hostRequest) (resp hostResponse, herr *hostError) {
 	}()
 	client := &http.Client{
 		Transport: b.transport,
-		// http.Client's default policy (at most 10 redirects), plus recording.
+		// http.Client's default policy (at most 10 redirects), plus recording and
+		// one refusal: net/http keeps Authorization on a same-host redirect even
+		// when it leaves HTTPS, which the kernel's own client never does.
 		CheckRedirect: func(next *http.Request, via []*http.Request) error {
 			hops = append(hops, next.URL.String())
 			if len(via) >= maxRedirects {
 				return fmt.Errorf("stopped after %d redirects", maxRedirects)
+			}
+			if via[len(via)-1].URL.Scheme == "https" && next.URL.Scheme != "https" {
+				return errors.New("refused a redirect from https to http")
 			}
 			return nil
 		},
@@ -155,11 +162,15 @@ func (b *httpBridge) do(req hostRequest) (resp hostResponse, herr *hostError) {
 	// encoding is passed through, and the kernel fails the request.
 	dropBodyHeaders := false
 	if enc := strings.ToLower(strings.TrimSpace(strings.Join(r.Header.Values("Content-Encoding"), ","))); enc == "gzip" || enc == "x-gzip" {
-		decoded, derr := gunzip(body)
-		if derr != nil {
-			return hostResponse{}, newHostError(hostErrorOther, req, hops, "decode gzip response body: %v", derr)
+		// An empty body (a 204, or Content-Length: 0) has nothing to decode.
+		if len(body) > 0 {
+			decoded, derr := gunzip(body)
+			if derr != nil {
+				return hostResponse{}, newHostError(hostErrorOther, req, hops, "decode gzip response body: %v", derr)
+			}
+			body = decoded
 		}
-		body, dropBodyHeaders = decoded, true
+		dropBodyHeaders = true
 	}
 
 	resp = hostResponse{Status: r.StatusCode, Body: body}
@@ -209,9 +220,11 @@ func gunzip(body []byte) ([]byte, error) {
 }
 
 // transportError maps a transport or body-read failure to a kernel error kind.
-// TLS failures are checked first (never retried), then connection setup (dial,
-// DNS, proxy connect: retried for every request, like the kernel's own connect
-// errors, even when the dial timed out), then timeouts.
+// TLS failures are checked first (never retried), then failures another attempt
+// cannot fix (a host name that does not exist, a proxy that rejects the
+// credentials: never retried, as in the kernel's own client), then connection
+// setup (dial, DNS, proxy connect: retried for every request, like the kernel's
+// own connect errors, even when the dial timed out), then timeouts.
 //
 // sent reports that a server may already have received the original request: a
 // redirect hop answered it, or its response body was being read. Connect means
@@ -253,6 +266,8 @@ func transportErrorKind(err error) hostErrorKind {
 		errors.As(err, &invalidCert), errors.As(err, &recordErr), errors.As(err, &alertErr),
 		errors.As(err, &echRejectErr), peerTLSAlert(err):
 		return hostErrorTLS
+	case errors.As(err, &dnsErr) && dnsErr.IsNotFound, proxyAuthRejected(err):
+		return hostErrorPermanent
 	case errors.As(err, &dnsErr), errors.As(err, &opErr) && (opErr.Op == "dial" || opErr.Op == "proxyconnect"):
 		return hostErrorConnect
 	case errors.Is(err, context.DeadlineExceeded), errors.As(err, &netErr) && netErr.Timeout():
@@ -260,6 +275,15 @@ func transportErrorKind(err error) hostErrorKind {
 	default:
 		return hostErrorOther
 	}
+}
+
+// proxyAuthRejected reports whether a proxy answered the CONNECT for an HTTPS
+// destination with 407. net/http returns that as a "proxyconnect" net.OpError
+// whose cause is the response's status text.
+func proxyAuthRejected(err error) bool {
+	var opErr *net.OpError
+	return errors.As(err, &opErr) && opErr.Op == "proxyconnect" && opErr.Err != nil &&
+		strings.Contains(opErr.Err.Error(), http.StatusText(http.StatusProxyAuthRequired))
 }
 
 // peerTLSAlert reports whether err is a TLS alert the server sent, for example

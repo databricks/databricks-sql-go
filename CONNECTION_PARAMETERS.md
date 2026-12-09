@@ -217,7 +217,9 @@ and the driver follows redirects with `http.Client` rules, as on the Thrift path
   `WithSkipTLSHostVerify` are not applied; `WithKernelMaxConnections` has no effect.
 - Unlike the Thrift path, OAuth token and OIDC requests also go through the transport.
 - Errors are retried by kind: connection failures for every request, timeouts and other
-  errors for idempotent requests only, TLS and certificate errors never.
+  errors for idempotent requests only. TLS and certificate errors, a host name that does
+  not exist and a proxy that rejects its credentials are never retried.
+- A redirect from `https` to `http` is refused. The Thrift path follows it.
 - Limits: Volume `PUT` / `GET` / `REMOVE` are already rejected on the kernel path, and
   Azure service-principal tenant discovery is not supported with a transport. Cancelling
   a statement does not abort a request already inside the transport; it ends at its
