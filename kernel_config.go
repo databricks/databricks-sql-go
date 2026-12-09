@@ -89,6 +89,27 @@ func validateKernelConfigContext(ctx context.Context, cfg *config.Config) (kerne
 		return kernel.Auth{}, fmt.Errorf("databricks: a custom WithTransport (RoundTripper) is %w "+
 			"(the kernel uses its own HTTP stack); use the default (Thrift) backend", dbsqlerr.ErrNotSupportedByKernel)
 	}
+	// The federation wrapper exchanges in Go, outside the kernel's TLS and proxy stack.
+	if _, ok := cfg.Authenticator.(*federatedAuthenticator); ok {
+		ke := cfg.KernelExperimental
+		var option string
+		switch {
+		case cfg.TLSConfig != nil && cfg.TLSConfig.InsecureSkipVerify:
+			option = "WithSkipTLSHostVerify"
+		case ke != nil && len(ke.TLSTrustedCertsPEM) > 0:
+			option = "WithKernelTrustedCerts"
+		case ke != nil && (ke.TLSClientCertConfigured || len(ke.TLSClientCertPEM) > 0 || len(ke.TLSClientKeyPEM) > 0):
+			option = "WithKernelClientCertificate"
+		case ke != nil && ke.TLSSkipHostnameVerify:
+			option = "WithKernelSkipHostnameVerify"
+		case ke != nil && ke.ProxyURL != "":
+			option = "WithKernelProxy"
+		}
+		if option != "" {
+			return kernel.Auth{}, fmt.Errorf("databricks: WithFederatedTokenProvider or WithFederatedTokenProviderAndClientID with %s is %w: "+
+				"the federated token exchange runs in the driver and does not use the kernel's TLS or proxy settings", option, dbsqlerr.ErrInvalidKernelConfig)
+		}
+	}
 	// Auth: resolve the kernel auth form (PAT / OAuth M2M / U2M / External) off
 	// cfg.Authenticator, the single source of truth.
 	kauth, err := resolveKernelAuthContext(ctx, cfg)

@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -52,6 +53,82 @@ func baseKernelConfig() *config.Config {
 	c.HTTPPath = "/sql/1.0/warehouses/abc"
 	c.AccessToken = "dapi-x"
 	return c
+}
+
+func TestValidateKernelFederationTLSAndProxy(t *testing.T) {
+	options := []struct {
+		name  string
+		apply ConnOption
+	}{
+		{"WithSkipTLSHostVerify", WithSkipTLSHostVerify()},
+		{"WithKernelTrustedCerts", WithKernelTrustedCerts([]byte("test-ca"))},
+		{"WithKernelClientCertificate", WithKernelClientCertificate([]byte("test-cert"), []byte("test-key"))},
+		{"WithKernelSkipHostnameVerify", WithKernelSkipHostnameVerify()},
+		{"WithKernelProxy", WithKernelProxy(KernelProxy{URL: "http://localhost:3128"})},
+	}
+	provider := tokenprovider.NewStaticTokenProvider("not-a-jwt")
+	federation := []struct {
+		name  string
+		apply ConnOption
+	}{
+		{"WithFederatedTokenProvider", WithFederatedTokenProvider(provider)},
+		{"WithFederatedTokenProviderAndClientID", WithFederatedTokenProviderAndClientID(provider, "test-client")},
+	}
+	for _, f := range federation {
+		t.Run(f.name+"/alone", func(t *testing.T) {
+			c := baseKernelConfig()
+			f.apply(c)
+			if _, err := validateKernelConfig(c); err != nil {
+				t.Fatalf("federation alone should validate: %v", err)
+			}
+		})
+		for _, option := range options {
+			for _, federationFirst := range []bool{true, false} {
+				t.Run(fmt.Sprintf("%s/%s/federation-first-%t", f.name, option.name, federationFirst), func(t *testing.T) {
+					c := baseKernelConfig()
+					if federationFirst {
+						f.apply(c)
+						option.apply(c)
+					} else {
+						option.apply(c)
+						f.apply(c)
+					}
+					_, err := validateKernelConfig(c)
+					if !errors.Is(err, dbsqlerr.ErrInvalidKernelConfig) || !strings.Contains(err.Error(), f.name) ||
+						!strings.Contains(err.Error(), option.name) || !strings.Contains(err.Error(), "exchange runs in the driver") {
+						t.Fatalf("expected %s and %s rejection as ErrInvalidKernelConfig, got %v", f.name, option.name, err)
+					}
+				})
+			}
+		}
+	}
+	for _, option := range options {
+		t.Run(option.name+"/alone", func(t *testing.T) {
+			c := baseKernelConfig()
+			option.apply(c)
+			if _, err := validateKernelConfig(c); err != nil {
+				t.Fatalf("option alone should validate: %v", err)
+			}
+		})
+	}
+	t.Run("last authenticator wins", func(t *testing.T) {
+		c := baseKernelConfig()
+		federation[0].apply(c)
+		WithAccessToken("test-token")(c)
+		WithKernelSkipHostnameVerify()(c)
+		if _, err := validateKernelConfig(c); err != nil {
+			t.Fatalf("replaced federation should not be rejected: %v", err)
+		}
+	})
+	t.Run("empty options keep defaults", func(t *testing.T) {
+		c := baseKernelConfig()
+		federation[0].apply(c)
+		WithKernelTrustedCerts(nil)(c)
+		WithKernelProxy(KernelProxy{})(c)
+		if _, err := validateKernelConfig(c); err != nil {
+			t.Fatalf("empty CA and proxy should not be rejected: %v", err)
+		}
+	})
 }
 
 // validateKernelConfig enforces the kernel backend's "nothing silently ignored"

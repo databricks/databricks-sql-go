@@ -77,6 +77,9 @@ Notes for the SEA/kernel backend:
   its context cannot be interrupted by the driver.
 - Token federation is done by the driver's own wrapper, as on Thrift (an exchange per
   request, no cache); the kernel's own federation exchange does not run for these modes.
+  The kernel rejects federation combined with `WithSkipTLSHostVerify`, `WithKernelClientCertificate`,
+  `WithKernelSkipHostnameVerify`, or non-empty `WithKernelTrustedCerts` or `WithKernelProxy`
+  settings, since the driver's token exchange does not use those kernel TLS or proxy settings.
 - An authenticator error fails the request at once; Thrift retries it under `WithRetries`.
   The kernel preserves the error identity when its message matches exactly, but a concurrent
   or earlier failure with the same text can be mistaken for it. The connection and its session
