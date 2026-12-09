@@ -193,6 +193,13 @@ func TestToSessionOpenError(t *testing.T) {
 	assert.Nil(t, toSessionOpenError(nil, true))
 	plain := errors.New("plain")
 	assert.Same(t, plain, toSessionOpenError(plain, true))
+
+	// A destination the proxy resolver refuses is the same kind of error: the
+	// answer is cached for the session's process-wide environment, so another
+	// dial gets the same refusal.
+	refused := &KernelError{Code: statusNetworkError, Message: "the proxy resolver refused https://idp.example.test/: no route", Retryable: false}
+	assert.Same(t, refused, toSessionOpenError(refused, true))
+	assert.False(t, errors.Is(toSessionOpenError(refused, true), driver.ErrBadConn))
 }
 
 // toStatementError (execute/read path) must NEVER return driver.ErrBadConn — even

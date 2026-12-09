@@ -217,7 +217,9 @@ and the driver follows redirects with `http.Client` rules, as on the Thrift path
   `WithSkipTLSHostVerify` are not applied; `WithKernelMaxConnections` has no effect.
 - Unlike the Thrift path, OAuth token and OIDC requests also go through the transport.
 - Errors are retried by kind: connection failures for every request, timeouts and other
-  errors for idempotent requests only, TLS and certificate errors never.
+  errors for idempotent requests only. TLS and certificate errors, a host name that does
+  not exist and a proxy that rejects its credentials are never retried.
+- A redirect from `https` to `http` is refused. The Thrift path follows it.
 - Limits: Volume `PUT` / `GET` / `REMOVE` are already rejected on the kernel path, and
   Azure service-principal tenant discovery is not supported with a transport. Cancelling
   a statement does not abort a request already inside the transport; it ends at its
@@ -250,7 +252,9 @@ CloudFetch storage, an OAuth or identity provider host, telemetry, feature flags
 target, it asks the driver, which answers with `http.ProxyFromEnvironment` for that URL. The
 kernel asks once per destination per session and uses that answer for every connection and request
 to it. The warehouse host is decided as written in the DSN, as on the Thrift path, so `LOCALHOST`
-is proxied while `localhost` is not. The precedence is:
+is proxied while `localhost` is not. Ports compare as numbers, so a port written `0443` is `443`.
+A destination the driver refuses fails the connection at once, without another dial. The
+precedence is:
 
 1. `WithTransport`: the transport owns proxying, and the environment is not used.
 2. `WithKernelProxy`: that proxy and bypass list, used verbatim for every destination.

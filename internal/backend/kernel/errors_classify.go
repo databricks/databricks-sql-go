@@ -183,14 +183,16 @@ func toConnError(err error) error {
 	return ke
 }
 
-// toSessionOpenError classifies a kernel_session_open failure. With a host HTTP
-// callback (WithTransport), the kernel marks a TLS failure or a response it
-// cannot accept as a NetworkError that is not retryable: a permanent failure, so
-// it is returned without the bad-connection wrap and database/sql does not dial
+// toSessionOpenError classifies a kernel_session_open failure. hostDecides
+// reports that the session has a host HTTP callback (WithTransport) or a host
+// proxy resolver. With either, the kernel marks a failure another dial cannot
+// fix (a TLS failure or a response it cannot accept from the callback, a
+// destination the resolver refuses) as a NetworkError that is not retryable: it
+// is returned without the bad-connection wrap, so database/sql does not dial
 // again. Every other failure goes through toConnError, so transient failures
 // still let database/sql reconnect.
-func toSessionOpenError(err error, hostHTTP bool) error {
-	if ke, ok := err.(*KernelError); ok && hostHTTP && ke.Code == statusNetworkError && !ke.Retryable {
+func toSessionOpenError(err error, hostDecides bool) error {
+	if ke, ok := err.(*KernelError); ok && hostDecides && ke.Code == statusNetworkError && !ke.Retryable {
 		return ke
 	}
 	return toConnError(err)

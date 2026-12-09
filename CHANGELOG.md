@@ -18,9 +18,8 @@
 - Reduce Thrift row-scan CPU by binding scalar readers and null/type handling once per Arrow record (databricks/databricks-sql-go#602).
 - **Behavior change:** Closed Thrift Arrow row scanners return an explicit error without logging an ERROR instead of stale values; a destination whose column count differs from the Arrow holders now errors instead of filling leading columns or NULL-padding missing columns. Column-value setup failures now stop scanning and are retained for subsequent scans instead of only being logged and ignored (databricks/databricks-sql-go#602).
 - Support SOCKS proxies on the kernel backend; see [Proxy](CONNECTION_PARAMETERS.md#proxy).
-- **Behavior change:** On the kernel backend, `NO_PROXY` now also applies to CloudFetch storage and OAuth hosts, with the differences from the Thrift path listed in [Proxy](CONNECTION_PARAMETERS.md#proxy).
 - Support `WithTransport` on the kernel backend instead of rejecting it: every HTTP request of the session, including OAuth and CloudFetch downloads, goes through the transport; see [Custom transport on the kernel path](CONNECTION_PARAMETERS.md#custom-transport-on-the-kernel-path). Combining it with a `WithKernel*` TLS or proxy option fails with `ErrInvalidKernelConfig`.
-- **Behavior change:** On the kernel backend, the driver now decides the proxy for every destination with `http.ProxyFromEnvironment`, as on the Thrift path, and a destination it cannot route fails instead of connecting directly. Some `NO_PROXY` entries and `ALL_PROXY` therefore apply differently than before; see [Proxy](CONNECTION_PARAMETERS.md#proxy).
+- **Behavior change:** On the kernel backend, the driver now decides the proxy for every destination (including CloudFetch storage and OAuth hosts) with `http.ProxyFromEnvironment`, as on the Thrift path, and a destination it cannot route fails instead of connecting directly. Some `NO_PROXY` entries and `ALL_PROXY` therefore apply differently than before; see [Proxy](CONNECTION_PARAMETERS.md#proxy).
 
 ## v2.0.0 (2026-11-23)
 

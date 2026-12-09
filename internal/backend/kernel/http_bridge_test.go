@@ -307,9 +307,18 @@ func TestHTTPBridgeErrorKinds(t *testing.T) {
 		{"dial timeout is connect", roundTripFunc(func(*http.Request) (*http.Response, error) {
 			return nil, &net.OpError{Op: "dial", Net: "tcp", Err: timeoutError{}}
 		}), presigned, hostErrorConnect, "dial"},
-		{"DNS failure is connect", roundTripFunc(func(*http.Request) (*http.Response, error) {
+		{"unknown host is permanent", roundTripFunc(func(*http.Request) (*http.Response, error) {
 			return nil, &net.DNSError{Err: "no such host", Name: "storage.invalid", IsNotFound: true}
-		}), presigned, hostErrorConnect, "no such host"},
+		}), presigned, hostErrorPermanent, "no such host"},
+		{"temporary DNS failure is connect", roundTripFunc(func(*http.Request) (*http.Response, error) {
+			return nil, &net.DNSError{Err: "server misbehaving", Name: "storage.invalid", IsTemporary: true}
+		}), presigned, hostErrorConnect, "server misbehaving"},
+		{"proxy rejecting the credentials is permanent", roundTripFunc(func(*http.Request) (*http.Response, error) {
+			return nil, &net.OpError{Op: "proxyconnect", Net: "tcp", Err: errors.New("Proxy Authentication Required")}
+		}), presigned, hostErrorPermanent, "Proxy Authentication Required"},
+		{"proxy that cannot be reached is connect", roundTripFunc(func(*http.Request) (*http.Response, error) {
+			return nil, &net.OpError{Op: "proxyconnect", Net: "tcp", Err: errors.New("connection refused")}
+		}), presigned, hostErrorConnect, "connection refused"},
 		{"unknown CA is tls", http.DefaultTransport, tlsServer.URL, hostErrorTLS, "certificate"},
 		{"read timeout is timeout", roundTripFunc(func(*http.Request) (*http.Response, error) {
 			return nil, &net.OpError{Op: "read", Net: "tcp", Err: timeoutError{}}
@@ -344,6 +353,50 @@ func TestHTTPBridgeErrorKinds(t *testing.T) {
 			assert.NotContains(t, herr.Message, "secret", "the URL query must not reach error text")
 		})
 	}
+}
+
+// A response with Content-Encoding: gzip and no body (a 204, or Content-Length:
+// 0) has nothing to decode; Thrift reads it as an empty body too.
+func TestHTTPBridgeEmptyGzipBody(t *testing.T) {
+	transport := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: http.StatusNoContent, Request: r, Body: http.NoBody,
+			Header: http.Header{"Content-Encoding": {"gzip"}, "Content-Length": {"0"}, "X-Kept": {"yes"}}}, nil
+	})
+	resp, herr := newHTTPBridge(transport).do(hostRequest{Method: http.MethodDelete, URL: "https://warehouse.invalid/x", Timeout: 10 * time.Second})
+	require.Nil(t, herr)
+	assert.Equal(t, http.StatusNoContent, resp.Status)
+	assert.Empty(t, resp.Body)
+	assert.Equal(t, [][2]string{{"X-Kept", "yes"}}, resp.Header, "the encoding headers are dropped, others kept")
+}
+
+// A redirect that leaves HTTPS is refused: net/http would keep the
+// Authorization header on a same-host redirect to plain HTTP.
+func TestHTTPBridgeRefusesHTTPSDowngrade(t *testing.T) {
+	var plainRequests atomic.Int32
+	plain := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { plainRequests.Add(1) }))
+	defer plain.Close()
+	secure := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, plain.URL+"/downgraded", http.StatusFound)
+	}))
+	defer secure.Close()
+
+	_, herr := newHTTPBridge(secure.Client().Transport).do(hostRequest{Method: http.MethodGet, URL: secure.URL + "/start",
+		Header: [][2]string{{"Authorization", "Bearer secret-token"}}, Timeout: 10 * time.Second})
+	require.NotNil(t, herr)
+	assert.Equal(t, hostErrorOther, herr.Kind, herr.Message)
+	assert.Contains(t, herr.Message, "refused a redirect from https to http")
+	assert.Equal(t, int32(0), plainRequests.Load(), "the plain-HTTP server must not be contacted")
+
+	// HTTPS to HTTPS and HTTP to HTTP redirects are still followed.
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("ok")) }))
+	defer target.Close()
+	first := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, target.URL+"/next", http.StatusFound)
+	}))
+	defer first.Close()
+	resp, herr := newHTTPBridge(http.DefaultTransport).do(hostRequest{Method: http.MethodGet, URL: first.URL, Timeout: 10 * time.Second})
+	require.Nil(t, herr)
+	assert.Equal(t, "ok", string(resp.Body))
 }
 
 // codex:R7: connect means the original request never reached a server, and the
@@ -385,7 +438,9 @@ func TestHTTPBridgeConnectOnlyBeforeSend(t *testing.T) {
 		})
 		_, herr := newHTTPBridge(transport).do(execute)
 		require.NotNil(t, herr)
-		assert.Equal(t, hostErrorOther, herr.Kind, herr.Message)
+		// Not connect, so the kernel does not resend the POST; an unknown host is
+		// not retried at all.
+		assert.Equal(t, hostErrorPermanent, herr.Kind, herr.Message)
 		assert.Equal(t, int32(1), posts.Load())
 	})
 

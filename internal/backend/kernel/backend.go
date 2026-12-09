@@ -350,7 +350,7 @@ func (k *KernelBackend) OpenSession(ctx context.Context) error {
 	err := call(func() C.KernelStatusCode { return C.kernel_session_open(cfg, &sess) })
 	consumed = true
 	if err != nil {
-		return fmt.Errorf("kernel: session_open: %w", toSessionOpenError(err, k.cfg.HTTPTransport != nil))
+		return fmt.Errorf("kernel: session_open: %w", toSessionOpenError(err, k.cfg.HTTPTransport != nil || k.cfg.ProxyResolver != nil))
 	}
 	k.session = sess
 	k.valid = true
