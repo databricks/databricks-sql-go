@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 
 	dbsqlerr "github.com/databricks/databricks-sql-go/v2/errors"
 	dbsqlerrint "github.com/databricks/databricks-sql-go/v2/internal/errors"
@@ -181,8 +182,9 @@ func (e *providerCause) Is(target error) bool {
 func (e *providerCause) As(target any) bool { return errors.As(e.err, target) }
 
 // wrapProviderFailure restores the original error only for the exact callback
-// failure message emitted by the kernel. A concurrent or earlier failure with the
-// same text can still attach the wrong error: the C callback has no request identity.
+// failure message emitted by the kernel. The message is the only link between the
+// two: the C callback carries a call-context ID but the kernel does not return it,
+// so two failures with identical text can attach to each other's kernel errors.
 func wrapProviderFailure(err, providerErr error) error {
 	var ke *KernelError
 	if providerErr == nil || !errors.As(err, &ke) || ke.Code != statusUnauthenticated || !isLocalProviderFailure(ke) {
@@ -194,6 +196,42 @@ func wrapProviderFailure(err, providerErr error) error {
 		return err
 	}
 	return &providerFailure{kernel: err, provider: providerErr}
+}
+
+// maxRecordedProviderFailures bounds providerFailureLog. Entries are removed when a
+// kernel error claims them, so the cap only applies when failures go unreported.
+const maxRecordedProviderFailures = 16
+
+// providerFailureLog keeps authenticator failures until the kernel error that
+// reports them is handled. Several calls can fail at once, so a single slot would
+// let a later failure hide an earlier one.
+type providerFailureLog struct {
+	mu       sync.Mutex
+	failures []error // oldest first
+}
+
+func (l *providerFailureLog) record(err error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.failures = append(l.failures, err)
+	if len(l.failures) > maxRecordedProviderFailures {
+		l.failures = l.failures[1:]
+	}
+}
+
+// wrap attaches the first recorded failure that err reports and removes it, so
+// one failure explains only one kernel error.
+func (l *providerFailureLog) wrap(err error) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for i, providerErr := range l.failures {
+		wrapped := wrapProviderFailure(err, providerErr)
+		if _, ok := wrapped.(*providerFailure); ok {
+			l.failures = append(l.failures[:i], l.failures[i+1:]...)
+			return wrapped
+		}
+	}
+	return err
 }
 
 // isUserFault reports whether a status code is a user/query fault (a bad SQL

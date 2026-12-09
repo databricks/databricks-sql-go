@@ -26,7 +26,6 @@ import (
 	"fmt"
 	"net/http"
 	"runtime/cgo"
-	"sync/atomic"
 	"time"
 	"unsafe"
 
@@ -36,13 +35,11 @@ import (
 // externalAuth is what the kernel's per-request auth callback reaches through
 // its user_data: the driver authenticator and the URL of the throwaway request.
 type externalAuth struct {
-	authr   auth.Authenticator
-	url     string
-	timeout time.Duration
-	lastErr atomic.Pointer[authError]
+	authr    auth.Authenticator
+	url      string
+	timeout  time.Duration
+	failures providerFailureLog
 }
-
-type authError struct{ err error }
 
 func (e *externalAuth) requestContext(id uint64) (context.Context, context.CancelFunc) {
 	ctx := lookupCallContext(id)
@@ -57,7 +54,7 @@ func (e *externalAuth) requestContext(id uint64) (context.Context, context.Cance
 func (e *externalAuth) Authenticate(req *http.Request) error {
 	err := e.authr.Authenticate(req)
 	if err != nil {
-		e.lastErr.Store(&authError{err: err})
+		e.failures.record(err)
 	}
 	return err
 }
@@ -66,10 +63,7 @@ func (e *externalAuth) wrapProviderFailure(err error) error {
 	if e == nil {
 		return err
 	}
-	if last := e.lastErr.Load(); last != nil {
-		return wrapProviderFailure(err, last.err)
-	}
-	return err
+	return e.failures.wrap(err)
 }
 
 // setAuthExternal registers ext as the session's credentials callback. The

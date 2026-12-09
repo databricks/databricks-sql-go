@@ -183,6 +183,51 @@ func TestWrapProviderFailureDoesNotExposeProviderBadConn(t *testing.T) {
 	}
 }
 
+func TestProviderFailureLogKeepsConcurrentFailures(t *testing.T) {
+	first := errors.New("token A expired")
+	second := errors.New("token B expired")
+	kernelErr := func(provider error) *KernelError {
+		return &KernelError{Code: statusUnauthenticated, Message: "Custom credentials provider failed: " + provider.Error()}
+	}
+
+	var log providerFailureLog
+	log.record(first)
+	log.record(second)
+
+	// The later failure must not hide the earlier one.
+	gotSecond := log.wrap(kernelErr(second))
+	if !errors.Is(gotSecond, second) {
+		t.Fatalf("second kernel error lost its provider failure: %v", gotSecond)
+	}
+	gotFirst := log.wrap(kernelErr(first))
+	if !errors.Is(gotFirst, first) {
+		t.Fatalf("first kernel error lost its provider failure: %v", gotFirst)
+	}
+
+	// Each recorded failure explains only one kernel error, so a later error with
+	// the same text is not wrapped with a stale failure.
+	stale := kernelErr(first)
+	if got := log.wrap(stale); errors.Is(got, first) {
+		t.Fatalf("consumed provider failure was attached again: %v", got)
+	}
+}
+
+func TestProviderFailureLogIsBounded(t *testing.T) {
+	var log providerFailureLog
+	oldest := errors.New("failure 0")
+	log.record(oldest)
+	for i := 1; i <= maxRecordedProviderFailures; i++ {
+		log.record(fmt.Errorf("failure %d", i))
+	}
+	if n := len(log.failures); n != maxRecordedProviderFailures {
+		t.Fatalf("log holds %d failures, want %d", n, maxRecordedProviderFailures)
+	}
+	ke := &KernelError{Code: statusUnauthenticated, Message: "Custom credentials provider failed: " + oldest.Error()}
+	if got := log.wrap(ke); errors.Is(got, oldest) {
+		t.Fatalf("evicted failure should not be attached: %v", got)
+	}
+}
+
 func TestIsSessionFatalNotFound(t *testing.T) {
 	cases := []struct {
 		name string
