@@ -22,8 +22,9 @@
 
 ### SQL kernel v1.7.0
 
+Upgrade the kernel bindings to [v1.7.0](https://github.com/databricks/databricks-sql-kernel/blob/v1.7.0/CHANGELOG.md) with these changes for the kernel backend:
+
 - Prevent a TLS write after a peer reset from terminating a Go process with SIGPIPE; report the connection error instead.
-- Support custom connection ports and SOCKS proxies on the kernel backend.
 - Redact proxy credentials from kernel errors and logs.
 
 ## v2.0.0 (2026-11-23)
