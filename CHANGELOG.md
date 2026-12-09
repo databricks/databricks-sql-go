@@ -4,21 +4,20 @@
 
 ### Driver changes
 
-- Lower the minimum supported Go version from 1.27.3 to 1.26.11. Go 1.27 users need 1.27.4 or newer for the emSign certificate distrust and November security fixes. The `go.mod` minimum accepts every Go 1.27 patch, including 1.27.0 through 1.27.3.
-- Read buffered kernel result batches without a runtime hop, falling back to a blocking fetch when needed.
-- Honor `WithPort` and the DSN port on the kernel backend, including after automatic Reyden recovery, instead of rejecting a non-default port. IPv6 hosts need brackets, and a port the kernel rejects returns an error wrapping both `ErrInvalidKernelConfig` and `ErrNotSupportedByKernel`.
-- **Behavior change:** Nested `DATE` and `TIMESTAMP_NTZ` text changes in every session time zone, UTC included, with no option to restore the old text. This covers `ARRAY` elements, `MAP` values and keys, and `STRUCT` fields (databricks/databricks-sql-go#604).
-  - `DATE`: previously Arrow midnight shifted into the session zone, rendered with `time.Time.String()` layout `2006-01-02 15:04:05.999999999 -0700 MST`, e.g. `"2020-12-31 00:00:00 +0000 UTC"` (UTC) or `"2020-12-30 16:00:00 -0800 PST"` (America/Los_Angeles). Now `2006-01-02`, e.g. `"2020-12-31"`: the time (`00:00:00` in UTC) and zone are dropped, and the date is no longer shifted into the session zone.
-  - `TIMESTAMP_NTZ`: previously `2006-01-02 15:04:05.999999999 -0700 MST` with `+0000 UTC`, e.g. `"2024-06-15 09:15:00.123456 +0000 UTC"`. Now `2006-01-02 15:04:05.999999999`, e.g. `"2024-06-15 09:15:00.123456"`.
-- Render Thrift ARRAY, MAP and STRUCT values in linear time (databricks/databricks-sql-go#596).
-- Add the opt-in `WithReportUnknownRowsAffected` option (DSN `reportUnknownRowsAffected`): `RowsAffected()` then returns `ErrRowsAffectedUnknown` when the server reports no count (databricks/databricks-sql-go#588).
-- **Behavior change:** Bound each whole-transfer Thrift CloudFetch download attempt, including `WithTransport`, by the existing 900s `ClientTimeout`, and omit the link's presigned query string from download errors (databricks/databricks-sql-go#475).
-- **Behavior change:** Without direct results, `ArrowIPCStreamIterator.SchemaBytes()` and `ArrowBatchIterator.Schema()` now retrieve result metadata without fetching data and return the result schema, including for empty results, and can return request or schema-conversion errors. Schemas inferred from Thrift metadata may differ from CloudFetch file schemas when server ArrowSchema is absent (databricks/databricks-sql-go#312).
-- Evict kernel connections when SEA reports a missing or invalid session, and reject later requests locally without replaying the failed statement.
-- Reduce Thrift row-scan CPU by binding scalar readers and null/type handling once per Arrow record (databricks/databricks-sql-go#602).
-- **Behavior change:** Closed Thrift Arrow row scanners return an explicit error without logging an ERROR instead of stale values; a destination whose column count differs from the Arrow holders now errors instead of filling leading columns or NULL-padding missing columns. Column-value setup failures now stop scanning and are retained for subsequent scans instead of only being logged and ignored (databricks/databricks-sql-go#602).
-- Support SOCKS proxies on the kernel backend; see [Proxy](CONNECTION_PARAMETERS.md#proxy).
-- **Behavior change:** On the kernel backend, `NO_PROXY` now also applies to CloudFetch storage and OAuth hosts, with the differences from the Thrift path listed in [Proxy](CONNECTION_PARAMETERS.md#proxy).
+## v2.1.0 (2026-12-09)
+
+### Driver changes
+
+- Lower the minimum Go version to 1.26.11. Go 1.27 users should use 1.27.4 or newer for security fixes; `go.mod` also accepts earlier 1.27 patches.
+- Improve buffered kernel result reads and Thrift row-scanning and nested-value rendering performance.
+- Honor `WithPort` and the DSN port on the kernel backend, including after automatic backend recovery. IPv6 hosts need brackets; rejected ports wrap both `ErrInvalidKernelConfig` and `ErrNotSupportedByKernel`.
+- **Behavior change:** Nested `DATE` and `TIMESTAMP_NTZ` values in arrays, maps and structs now render without time-zone information in every session time zone. Dates are no longer shifted into the session zone, and there is no option to restore the previous text.
+- Add opt-in `WithReportUnknownRowsAffected` (DSN `reportUnknownRowsAffected`), making `RowsAffected()` return `ErrRowsAffectedUnknown` when the server reports no count.
+- **Behavior change:** Each Thrift CloudFetch download attempt, including custom transports, is bounded by `ClientTimeout` (900 seconds by default). Download errors omit presigned URL query strings.
+- **Behavior change:** Without direct results, Arrow iterator schema methods now fetch metadata without fetching data, including for empty results, and may return request or schema-conversion errors. Schemas inferred from Thrift metadata may differ from CloudFetch schemas when the server Arrow schema is absent.
+- Evict kernel connections with missing or invalid sessions without replaying the failed statement.
+- **Behavior change:** Closed Thrift Arrow row scanners and mismatched destination widths now return errors rather than stale, partial or null-padded values. Column setup failures stop scanning and remain visible on subsequent scans.
+- Support SOCKS proxies on the kernel backend. **Behavior change:** `NO_PROXY` also applies to CloudFetch storage and OAuth hosts; see [Proxy](CONNECTION_PARAMETERS.md#proxy) for differences from Thrift.
 
 ### SQL kernel v1.7.0
 
