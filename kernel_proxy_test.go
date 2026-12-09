@@ -19,6 +19,23 @@ import (
 
 // proxyEnvVars are the variables http.ProxyFromEnvironment (and the kernel, when
 // it reads the environment) look at; child processes get exactly a case's set.
+// An unparsable HTTP_PROXY is flagged for http destinations, except in a CGI
+// process, where Go ignores HTTP_PROXY and connects directly either way.
+func TestUnparsableProxyEnvCGI(t *testing.T) {
+	for _, name := range []string{"HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "REQUEST_METHOD"} {
+		t.Setenv(name, "")
+	}
+	t.Setenv("HTTP_PROXY", "http://user:p%zz@proxy.test:3128")
+	t.Setenv("HTTPS_PROXY", "http://user:p%zz@proxy.test:3128")
+	if got := unparsableProxyEnv(); !got["http"] || !got["https"] {
+		t.Fatalf("flags = %v, want both schemes flagged", got)
+	}
+	t.Setenv("REQUEST_METHOD", "GET")
+	if got := unparsableProxyEnv(); got["http"] || !got["https"] {
+		t.Fatalf("CGI flags = %v, want only https flagged", got)
+	}
+}
+
 var proxyEnvVars = map[string]bool{"HTTPS_PROXY": true, "HTTP_PROXY": true, "ALL_PROXY": true, "NO_PROXY": true, "REQUEST_METHOD": true}
 
 // runProxyEnvChild re-runs this test binary for one test with only env as its

@@ -89,7 +89,8 @@ var kernelUnparsableProxyEnv = sync.OnceValue(func() map[string]bool {
 
 // unparsableProxyEnv reads the live environment: per destination scheme, whether
 // the proxy variable Go selects (upper-case name first, as in Go) is set but
-// dropped by Go's parser.
+// dropped by Go's parser. In a CGI process (REQUEST_METHOD set) Go never uses
+// HTTP_PROXY, so an unparsable one changes nothing there and is not flagged.
 func unparsableProxyEnv() map[string]bool {
 	envAny := func(names ...string) string {
 		for _, n := range names {
@@ -101,7 +102,7 @@ func unparsableProxyEnv() map[string]bool {
 	}
 	return map[string]bool{
 		"https": goDropsProxyValue(envAny("HTTPS_PROXY", "https_proxy")),
-		"http":  goDropsProxyValue(envAny("HTTP_PROXY", "http_proxy")),
+		"http":  os.Getenv("REQUEST_METHOD") == "" && goDropsProxyValue(envAny("HTTP_PROXY", "http_proxy")),
 	}
 }
 
