@@ -20,6 +20,14 @@
 - Support SOCKS proxies on the kernel backend; see [Proxy](CONNECTION_PARAMETERS.md#proxy).
 - **Behavior change:** On the kernel backend, `NO_PROXY` now also applies to CloudFetch storage and OAuth hosts, with the differences from the Thrift path listed in [Proxy](CONNECTION_PARAMETERS.md#proxy).
 
+### SQL kernel v1.7.0
+
+Upgrade the kernel bindings to [v1.7.0](https://github.com/databricks/databricks-sql-kernel/blob/v1.7.0/CHANGELOG.md) with these changes for the kernel backend:
+
+- Prevent a TLS write after a peer reset from terminating a Go process with SIGPIPE; report the connection error instead.
+- Redact proxy credentials from kernel errors and logs.
+- **Behavior change:** TLS connections on the kernel backend offer the post-quantum key exchange `X25519MLKEM768` first. Set `DATABRICKS_KERNEL_DISABLE_PQC=1` to offer only classical groups.
+
 ## v2.0.0 (2026-11-23)
 
 ### Breaking changes
