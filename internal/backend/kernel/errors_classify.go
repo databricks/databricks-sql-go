@@ -219,13 +219,13 @@ func (l *providerFailureLog) record(err error) {
 	}
 }
 
-// wrap attaches the first recorded failure that err reports and removes it, so
+// wrap attaches the newest recorded failure that err reports and removes it, so
 // one failure explains only one kernel error.
 func (l *providerFailureLog) wrap(err error) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	for i, providerErr := range l.failures {
-		wrapped := wrapProviderFailure(err, providerErr)
+	for i := len(l.failures) - 1; i >= 0; i-- {
+		wrapped := wrapProviderFailure(err, l.failures[i])
 		if _, ok := wrapped.(*providerFailure); ok {
 			l.failures = append(l.failures[:i], l.failures[i+1:]...)
 			return wrapped

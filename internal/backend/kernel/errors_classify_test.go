@@ -212,6 +212,20 @@ func TestProviderFailureLogKeepsConcurrentFailures(t *testing.T) {
 	}
 }
 
+func TestProviderFailureLogPrefersNewestMatchingFailure(t *testing.T) {
+	first := errors.New("token expired")
+	second := errors.New("token expired")
+	var log providerFailureLog
+	log.record(first)
+	log.record(second)
+
+	ke := &KernelError{Code: statusUnauthenticated, Message: "Custom credentials provider failed: token expired"}
+	got := log.wrap(ke)
+	if !errors.Is(got, second) || errors.Is(got, first) {
+		t.Fatalf("expected newest matching provider failure, got %v", got)
+	}
+}
+
 func TestProviderFailureLogIsBounded(t *testing.T) {
 	var log providerFailureLog
 	oldest := errors.New("failure 0")
