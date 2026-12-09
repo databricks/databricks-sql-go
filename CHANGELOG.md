@@ -20,6 +20,12 @@
 - Support SOCKS proxies on the kernel backend; see [Proxy](CONNECTION_PARAMETERS.md#proxy).
 - **Behavior change:** On the kernel backend, `NO_PROXY` now also applies to CloudFetch storage and OAuth hosts, with the differences from the Thrift path listed in [Proxy](CONNECTION_PARAMETERS.md#proxy).
 
+### SQL kernel v1.7.0
+
+- Prevent a TLS write after a peer reset from terminating a Go process with SIGPIPE; report the connection error instead.
+- Support custom connection ports and SOCKS proxies on the kernel backend.
+- Redact proxy credentials from kernel errors and logs.
+
 ## v2.0.0 (2026-11-23)
 
 ### Breaking changes
