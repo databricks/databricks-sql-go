@@ -678,15 +678,6 @@ func (k *KernelBackend) setAuth(cfg *C.KernelSessionConfig) error {
 		}); err != nil {
 			return fmt.Errorf("kernel: set_auth_pat: %w", toConnError(err))
 		}
-		if k.cfg.Auth.ClientID != "" {
-			clientID := newCStr(k.cfg.Auth.ClientID)
-			defer clientID.free()
-			if err := call(func() C.KernelStatusCode {
-				return C.kernel_session_config_set_identity_federation_client_id(cfg, clientID.c)
-			}); err != nil {
-				return fmt.Errorf("kernel: set_identity_federation_client_id: %w", toConnError(err))
-			}
-		}
 	}
 	return nil
 }

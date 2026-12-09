@@ -42,7 +42,7 @@ const (
 type Auth struct {
 	Mode         AuthMode
 	Token        string   // PAT
-	ClientID     string   // M2M + U2M (U2M: fixed in-house client, cloud-agnostic); federated PAT uses the optional SP-wide client id
+	ClientID     string   // M2M + U2M (U2M: fixed in-house client, cloud-agnostic)
 	ClientSecret string   // M2M
 	Scopes       []string // M2M — the authenticator's scopes; U2M — fixed offline_access + sql (cloud-agnostic); nil → kernel default
 	RedirectPort uint16   // U2M — no user option today; 0 → kernel default port (8030)
