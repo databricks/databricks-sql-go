@@ -13,7 +13,7 @@ func init() {
 	sql.Register("databricks", &databricksDriver{})
 }
 
-var DriverVersion = "2.0.0" // update version before each release
+var DriverVersion = "2.1.0" // update version before each release
 
 type databricksDriver struct{}
 
