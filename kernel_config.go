@@ -472,17 +472,22 @@ func resolveKernelAuthContext(_ context.Context, cfg *config.Config) (kernel.Aut
 // non-default port already written in the host wins over cfg.Port, as in the
 // kernel, so it is not appended a second time.
 func kernelRequestURL(cfg *config.Config) string {
+	// The kernel treats a port of 0 as unset and dials 443, so the URL says 443 too.
+	port := cfg.Port
+	if port == 0 {
+		port = 443
+	}
 	host := cfg.Host
 	if h, p, err := net.SplitHostPort(host); err == nil {
 		if p != "443" {
 			return "https://" + host + cfg.HTTPPath
 		}
-		return "https://" + net.JoinHostPort(h, strconv.Itoa(cfg.Port)) + cfg.HTTPPath
+		return "https://" + net.JoinHostPort(h, strconv.Itoa(port)) + cfg.HTTPPath
 	}
 	// WithServerHostname may supply a bracketed IPv6 literal without a port;
 	// JoinHostPort adds its own brackets, so remove the existing pair first.
 	if strings.HasPrefix(host, "[") && strings.HasSuffix(host, "]") {
 		host = host[1 : len(host)-1]
 	}
-	return "https://" + net.JoinHostPort(host, strconv.Itoa(cfg.Port)) + cfg.HTTPPath
+	return "https://" + net.JoinHostPort(host, strconv.Itoa(port)) + cfg.HTTPPath
 }

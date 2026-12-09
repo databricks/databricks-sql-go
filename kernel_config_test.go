@@ -276,6 +276,9 @@ func TestValidateKernelConfig(t *testing.T) {
 			{"[::1]:443", 443, "https://[::1]:443/sql/1.0/warehouses/abc"},
 			{"[::1]:443", 8443, "https://[::1]:8443/sql/1.0/warehouses/abc"},
 			{"[::1]:8443", 443, "https://[::1]:8443/sql/1.0/warehouses/abc"},
+			// Port 0 is unset to the kernel, which dials 443.
+			{"h.databricks.com", 0, "https://h.databricks.com:443/sql/1.0/warehouses/abc"},
+			{"h.databricks.com:443", 0, "https://h.databricks.com:443/sql/1.0/warehouses/abc"},
 		} {
 			c := baseKernelConfig()
 			c.AccessToken = ""
