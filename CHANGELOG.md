@@ -26,6 +26,7 @@ Upgrade the kernel bindings to [v1.7.0](https://github.com/databricks/databricks
 
 - Prevent a TLS write after a peer reset from terminating a Go process with SIGPIPE; report the connection error instead.
 - Redact proxy credentials from kernel errors and logs.
+- **Behavior change:** TLS connections on the kernel backend offer the post-quantum key exchange `X25519MLKEM768` first. Set `DATABRICKS_KERNEL_DISABLE_PQC=1` to offer only classical groups.
 
 ## v2.0.0 (2026-11-23)
 
