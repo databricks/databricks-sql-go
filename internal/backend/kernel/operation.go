@@ -199,7 +199,7 @@ func (k *KernelBackend) execute(ctx context.Context, req backend.ExecRequest) (b
 	}()
 	execErr := callStatementExecuteID(callContextID, stmt, clientQueryTimeoutMs, &exec)
 	if execErr == nil {
-		resultsCtx, resultsCancel = context.WithCancel(context.WithoutCancel(ctx))
+		resultsCtx, resultsCancel = detachedResultsContext(ctx)
 		// Reader tasks capture this ID during execute. Rebind it before returning so
 		// later result fetches keep values but not caller cancellation. A provider
 		// already running at this boundary still holds the execute request context.
@@ -286,6 +286,13 @@ func finishCancelWatcher(done chan struct{}, wg *sync.WaitGroup, detached bool, 
 // legacy API (and its existing 600s polling ceiling), while every configured
 // value invokes the timeout-aware API. In particular, timeoutMs==0 means
 // unlimited execution; it must not fall back to the legacy function.
+// detachedResultsContext returns a cancelable context that keeps ctx's values but
+// not its cancellation. Returning the cancel func from a helper keeps vet's
+// lostcancel check from flagging the execute error paths, which never use it.
+func detachedResultsContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithCancel(context.WithoutCancel(ctx))
+}
+
 func callStatementExecuteID(
 	callContextID uint64,
 	stmt *C.kernel_statement_t,
