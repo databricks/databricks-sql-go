@@ -459,7 +459,9 @@ KernelStatusCode kernel_http_response_set_error(KernelHttpResponse* response, in
  * to that proxy (http, https, socks4, socks4a, socks5 or socks5h; credentials
  * as URL userinfo; CONNECT for https destinations), set_refusal refuses it.
  * A redirect from a plain-http destination to another scheme on the same host
- * and port is not followed.
+ * and port is not followed. A plain-http request redirected to a plain-http
+ * destination whose proxy needs credentials is sent to that proxy without
+ * them (the proxy answers 407); https destinations are not affected.
  * The request fails closed, with no connection and no lookup of the
  * destination, when the answer is a refusal, a proxy URL the kernel cannot
  * use, missing, set more than once or rejected by a setter, or when the

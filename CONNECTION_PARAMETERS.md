@@ -273,6 +273,8 @@ nothing connects directly. When the warehouse is affected, connect fails with
   destination that selects it. The Thrift path sends an HTTP `CONNECT` to it.
 - A redirect from a plain-`http` destination to another scheme on the same host and port is not
   followed, so a proxy credential is never sent on a different route. The Thrift path follows it.
+- A plain-`http` request that is redirected to a plain-`http` host behind a proxy with credentials
+  reaches that proxy without them and fails with the proxy's 407. The Thrift path sends them.
 - A set `HTTPS_PROXY` (or `HTTP_PROXY`) that Go cannot parse, such as one with an unescaped `%`
   in the password, fails every destination of that scheme, including `NO_PROXY` hosts. This
   holds for the rest of the process once such a value was set at startup or at the first kernel
