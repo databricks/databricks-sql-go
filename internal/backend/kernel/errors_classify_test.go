@@ -8,6 +8,7 @@ import (
 
 	dbsqlerr "github.com/databricks/databricks-sql-go/v2/errors"
 	dbsqlerrint "github.com/databricks/databricks-sql-go/v2/internal/errors"
+	"github.com/stretchr/testify/assert"
 )
 
 // These guard the safety contract (which errors may trigger database/sql's
@@ -171,6 +172,27 @@ func TestToConnError(t *testing.T) {
 	if ke.SQLState != "42703" {
 		t.Errorf("sqlstate lost: got %q", ke.SQLState)
 	}
+}
+
+// codex:R8: with a host HTTP callback, a NetworkError the kernel marks not
+// retryable (callback TLS failure, invalid callback response) is permanent and
+// must not become driver.ErrBadConn at session open; transient failures, and
+// every failure without a callback, keep toConnError's classification.
+func TestToSessionOpenError(t *testing.T) {
+	permanent := &KernelError{Code: statusNetworkError, Message: "HTTP request failed after 1 attempts: TLS", Retryable: false}
+	transient := &KernelError{Code: statusNetworkError, Message: "HTTP request failed after 4 attempts: refused", Retryable: true}
+	unavailable := &KernelError{Code: statusUnavailable, Message: "gone"}
+
+	got := toSessionOpenError(permanent, true)
+	assert.False(t, errors.Is(got, driver.ErrBadConn), "a permanent callback failure is not a bad connection")
+	assert.Same(t, permanent, got)
+
+	assert.True(t, errors.Is(toSessionOpenError(transient, true), driver.ErrBadConn), "a transient callback failure still reconnects")
+	assert.True(t, errors.Is(toSessionOpenError(unavailable, true), driver.ErrBadConn))
+	assert.True(t, errors.Is(toSessionOpenError(permanent, false), driver.ErrBadConn), "no callback: unchanged")
+	assert.Nil(t, toSessionOpenError(nil, true))
+	plain := errors.New("plain")
+	assert.Same(t, plain, toSessionOpenError(plain, true))
 }
 
 // toStatementError (execute/read path) must NEVER return driver.ErrBadConn — even

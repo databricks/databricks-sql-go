@@ -78,15 +78,17 @@ func validateKernelConfigContext(ctx context.Context, cfg *config.Config) (kerne
 		return kernel.Auth{}, fmt.Errorf("databricks: a non-https protocol is %w "+
 			"(it connects over https); use the default (Thrift) backend", dbsqlerr.ErrNotSupportedByKernel)
 	}
-	// Transport (WithTransport, a custom http.RoundTripper carrying a custom CA
-	// bundle / mTLS / proxy): the kernel uses its own Rust HTTP stack below the C
-	// ABI and never sees a Go RoundTripper, so a custom Transport would be silently
-	// ignored. Reject it per the "nothing silently ignored" contract. (The kernel
-	// does honor HTTPS_PROXY and InsecureSkipVerify through their own mappings; only
-	// a wholesale custom Transport is unsupported.)
+	// Transport (WithTransport): the kernel sends every HTTP request of the session
+	// through it (kernel_session_config_set_http_callback), so the transport owns
+	// TLS, proxying and connection pooling, as on Thrift. The kernel-only TLS and
+	// proxy options configure the kernel's own HTTP client, which is then unused,
+	// so reject them rather than silently ignore them.
 	if cfg.Transport != nil {
-		return kernel.Auth{}, fmt.Errorf("databricks: a custom WithTransport (RoundTripper) is %w "+
-			"(the kernel uses its own HTTP stack); use the default (Thrift) backend", dbsqlerr.ErrNotSupportedByKernel)
+		if option := kernelTransportConflict(cfg.KernelExperimental); option != "" {
+			return kernel.Auth{}, fmt.Errorf("databricks: %s cannot be combined with WithTransport on the kernel "+
+				"backend (the transport owns TLS and proxy settings; configure them on the transport): %w",
+				option, dbsqlerr.ErrInvalidKernelConfig)
+		}
 	}
 	// Auth: resolve the kernel auth form (PAT / OAuth M2M / U2M) off cfg.Authenticator,
 	// the single source of truth. resolveKernelAuth rejects unsupported authenticators
@@ -136,6 +138,26 @@ func validateKernelConfigContext(ctx context.Context, cfg *config.Config) (kerne
 		)
 	}
 	return kauth, nil
+}
+
+// kernelTransportConflict names the first kernel-only TLS or proxy option that is
+// set, or returns "" when none is. An empty WithKernelTrustedCerts or
+// WithKernelProxy URL is a no-op and does not conflict.
+func kernelTransportConflict(ke *config.KernelExperimentalConfig) string {
+	switch {
+	case ke == nil:
+		return ""
+	case len(ke.TLSTrustedCertsPEM) > 0:
+		return "WithKernelTrustedCerts"
+	case ke.TLSClientCertConfigured:
+		return "WithKernelClientCertificate"
+	case ke.TLSSkipHostnameVerify:
+		return "WithKernelSkipHostnameVerify"
+	case ke.ProxyURL != "":
+		return "WithKernelProxy"
+	default:
+		return ""
+	}
 }
 
 // buildKernelConfig assembles the kernel's flat connection Config from the driver
@@ -193,9 +215,12 @@ func buildKernelConfig(cfg *config.Config, kauth kernel.Auth) kernel.Config {
 		timeout := *cfg.ClientQueryTimeout
 		kc.ClientQueryTimeout = &timeout
 	}
+	// WithTransport carries every kernel HTTP request (see validateKernelConfig).
+	kc.HTTPTransport = cfg.Transport
 	// TLS: the driver honors TLSConfig only for InsecureSkipVerify (see
-	// internal/client), so map exactly that knob to the kernel.
-	if cfg.TLSConfig != nil && cfg.TLSConfig.InsecureSkipVerify {
+	// internal/client), so map exactly that knob to the kernel. As on Thrift, it
+	// configures only the built-in transport, so it is not applied with WithTransport.
+	if cfg.TLSConfig != nil && cfg.TLSConfig.InsecureSkipVerify && cfg.Transport == nil {
 		kc.TLSSkipVerify = true
 	}
 	// Experimental kernel-only TLS knobs (WithKernelTrustedCerts /
@@ -379,7 +404,12 @@ func kernelRetryConfig(cfg *config.Config) *kernel.RetryConfig {
 // Kept untagged here (like buildKernelConfig) so the explicit-over-env precedence
 // is asserted under CGO_ENABLED=0 (see TestResolveKernelProxy); newKernelBackend
 // calls it after buildKernelConfig so it stays a thin assembler.
+// With WithTransport the transport owns proxying, as on Thrift, so no proxy is
+// passed (an explicit WithKernelProxy is rejected by validateKernelConfig).
 func resolveKernelProxy(cfg *config.Config, kc *kernel.Config) error {
+	if cfg.Transport != nil {
+		return nil
+	}
 	if ke := cfg.KernelExperimental; ke != nil && ke.ProxyURL != "" {
 		kc.ProxyURL = ke.ProxyURL
 		kc.ProxyUsername = ke.ProxyUsername

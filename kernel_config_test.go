@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -121,7 +122,6 @@ func TestValidateKernelConfig(t *testing.T) {
 	}{
 		{"query timeout", func(c *config.Config) { c.QueryTimeout = 30 * time.Second }},
 		{"non-https protocol", func(c *config.Config) { c.Protocol = "http" }},
-		{"custom transport", func(c *config.Config) { c.Transport = http.DefaultTransport }},
 	}
 	for _, tc := range rejections {
 		t.Run(tc.name+" rejected", func(t *testing.T) {
@@ -447,7 +447,7 @@ var kernelConfigFieldDisposition = map[string]string{
 	"QueryTimeout": "rejected",  // when > 0 (WithTimeout)
 	"Protocol":     "rejected",  // kernel is https-only; non-default rejected
 	"Port":         "forwarded", // passed to the kernel (set_port), which range-checks and validates it
-	"Transport":    "rejected",  // custom RoundTripper; kernel uses its own HTTP stack, so reject rather than drop
+	"Transport":    "forwarded", // the kernel's host HTTP callback (kernel_session_config_set_http_callback)
 
 	// Forwarded to the kernel's HTTP retry config via kernelRetryConfig →
 	// set_retry_config (WithRetries: backoff bounds + max attempts, incl. disable).
@@ -1074,4 +1074,81 @@ func TestKernelDSNHostAndPort(t *testing.T) {
 			}
 		})
 	}
+}
+
+// WithTransport on the kernel path: accepted and forwarded as the kernel's host
+// HTTP callback; the kernel-only TLS and proxy options conflict with it, and the
+// TLSConfig.InsecureSkipVerify mapping is not applied (the env proxy case is in
+// TestResolveKernelProxyEnvironment). Pure Go, default CGO_ENABLED=0 build.
+func TestKernelTransportConfig(t *testing.T) {
+	transport := http.DefaultTransport
+
+	t.Run("accepted and forwarded", func(t *testing.T) {
+		c := baseKernelConfig()
+		WithTransport(transport)(c)
+		kauth, err := validateKernelConfig(c)
+		if err != nil {
+			t.Fatalf("WithTransport should validate on the kernel path, got %v", err)
+		}
+		if kc := buildKernelConfig(c, kauth); kc.HTTPTransport != transport {
+			t.Errorf("HTTPTransport = %v, want the WithTransport value", kc.HTTPTransport)
+		}
+	})
+
+	t.Run("no transport leaves the kernel client", func(t *testing.T) {
+		kc := buildKernelConfig(baseKernelConfig(), kernel.Auth{Mode: kernel.AuthPAT, Token: "dapi-x"})
+		if kc.HTTPTransport != nil {
+			t.Errorf("HTTPTransport = %v, want nil", kc.HTTPTransport)
+		}
+	})
+
+	conflicts := []struct {
+		option string
+		set    ConnOption
+	}{
+		{"WithKernelTrustedCerts", WithKernelTrustedCerts([]byte("ca-bundle"))},
+		{"WithKernelClientCertificate", WithKernelClientCertificate([]byte("cert"), []byte("key"))},
+		{"WithKernelSkipHostnameVerify", WithKernelSkipHostnameVerify()},
+		{"WithKernelProxy", WithKernelProxy(KernelProxy{URL: "http://proxy.internal:3128"})},
+	}
+	for _, tc := range conflicts {
+		t.Run(tc.option+" conflicts", func(t *testing.T) {
+			c := baseKernelConfig()
+			tc.set(c)
+			if _, err := validateKernelConfig(c); err != nil {
+				t.Fatalf("%s alone should validate, got %v", tc.option, err)
+			}
+			WithTransport(transport)(c)
+			_, err := validateKernelConfig(c)
+			if !errors.Is(err, dbsqlerr.ErrInvalidKernelConfig) {
+				t.Fatalf("%s + WithTransport: err = %v, want ErrInvalidKernelConfig", tc.option, err)
+			}
+			if errors.Is(err, dbsqlerr.ErrNotSupportedByKernel) {
+				t.Errorf("a conflict is a configuration error, not ErrNotSupportedByKernel: %v", err)
+			}
+			if !strings.Contains(err.Error(), tc.option) {
+				t.Errorf("error %q does not name %s", err, tc.option)
+			}
+		})
+	}
+
+	t.Run("no-op kernel options do not conflict", func(t *testing.T) {
+		c := baseKernelConfig()
+		WithKernelTrustedCerts(nil)(c)
+		WithKernelProxy(KernelProxy{})(c)
+		WithKernelMaxConnections(4)(c)
+		WithTransport(transport)(c)
+		if _, err := validateKernelConfig(c); err != nil {
+			t.Errorf("empty WithKernelTrustedCerts / WithKernelProxy are no-ops, got %v", err)
+		}
+	})
+
+	t.Run("InsecureSkipVerify is not forwarded with a transport", func(t *testing.T) {
+		c := baseKernelConfig()
+		c.TLSConfig = &tls.Config{InsecureSkipVerify: true} //nolint:gosec // test asserts the mapping, not a real connection
+		WithTransport(transport)(c)
+		if kc := buildKernelConfig(c, kernel.Auth{Mode: kernel.AuthPAT, Token: "dapi-x"}); kc.TLSSkipVerify {
+			t.Error("TLSSkipVerify = true, want false: the transport owns TLS, as on Thrift")
+		}
+	})
 }

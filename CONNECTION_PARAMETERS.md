@@ -195,14 +195,39 @@ chunks, not bytes, and do not include consumer or application buffers.
 | Connector option | Thrift | Kernel | Notes |
 |---|:---:|:---:|---|
 | `WithSkipTLSHostVerify()` | ✅ | ✅ | Disable TLS chain + hostname verification. **Use only for internal private-link hostnames** — susceptible to machine-in-the-middle attacks. On the kernel path it maps to the kernel's "accept self-signed" + hostname-skip (relaxes both chain and hostname, matching Thrift). |
-| `WithTransport(http.RoundTripper)` | ✅ | ❌ | Supply a custom HTTP transport (custom CA, mTLS, or proxy). **Rejected** on the kernel path (wraps `ErrNotSupportedByKernel`): a Go `RoundTripper` is executable Go code that can't cross the C ABI into the kernel's own Rust HTTP stack, so it could only be silently ignored. Use the dedicated `WithKernel*` knobs below (custom CA / client-cert mTLS / hostname-skip / proxy). |
+| `WithTransport(http.RoundTripper)` | ✅ | ✅ | Supply a custom HTTP transport (custom CA, mTLS, proxy, request signing, tracing). On the kernel path it carries every request; see [Custom transport on the kernel path](#custom-transport-on-the-kernel-path). |
 | `WithKernelTrustedCerts(pem)` | ❌ | ✅ | Add a PEM CA bundle on top of the system roots (for a re-signing proxy / on-prem CA). Needed because the kernel's rustls stack does not read `SSL_CERT_FILE`. Rejected on Thrift (use `WithTransport` there). |
 | `WithKernelClientCertificate(certPEM, keyPEM)` | ❌ | ✅ | Client-certificate **mTLS** identity: a paired PEM certificate + unencrypted private key. Both must be non-empty (an empty pair wraps `ErrInvalidKernelConfig`); the certificate may include intermediates, and a PKCS#8 key is recommended across kernel TLS backends. Server chain/hostname verification stay strict and independently configurable. Rejected on Thrift (`ErrRequiresKernelBackend`) — use `WithTransport` with `tls.Config.Certificates` there. Requires a kernel build pinning [databricks-sql-kernel#289](https://github.com/databricks/databricks-sql-kernel/pull/289) (see `KERNEL_REV`). |
 | `WithKernelSkipHostnameVerify()` | ❌ | ✅ | Skip **only** the hostname check while keeping chain validation (finer-grained than `WithSkipTLSHostVerify`). Rejected on Thrift. |
 
-The `WithTransport` rejection is deliberate — a Go transport can't cross the C ABI into the
-kernel's Rust HTTP stack. The dedicated kernel TLS knobs cover what a custom transport is
-used for:
+### Custom transport on the kernel path
+
+With `WithTransport`, the kernel sends every HTTP request of the session through the
+transport: SQL Statement API calls, OAuth token and OIDC discovery requests, CloudFetch
+downloads, telemetry and feature flags. The kernel still adds authentication and other
+headers, retries failed requests and passes each request's deadline (the driver's
+`ClientTimeout`, 900s by default) as the request's context deadline. The transport owns TLS, proxying, connection pooling and compression,
+and the driver follows redirects with `http.Client` rules, as on the Thrift path.
+
+- `WithKernelTrustedCerts`, `WithKernelClientCertificate`, `WithKernelSkipHostnameVerify`
+  and `WithKernelProxy` cannot be combined with `WithTransport`: connecting fails with an
+  error wrapping `ErrInvalidKernelConfig` that names the option. Configure them on the
+  transport instead.
+- As on the Thrift path, the `HTTP(S)_PROXY` / `NO_PROXY` environment and
+  `WithSkipTLSHostVerify` are not applied; `WithKernelMaxConnections` has no effect.
+- Unlike the Thrift path, OAuth token and OIDC requests also go through the transport.
+- Errors are retried by kind: connection failures for every request, timeouts and other
+  errors for idempotent requests only. TLS and certificate errors, a host name that does
+  not exist and a proxy that rejects its credentials are never retried.
+- A redirect from `https` to `http` is refused. The Thrift path follows it.
+- Limits: Volume `PUT` / `GET` / `REMOVE` are already rejected on the kernel path, and
+  Azure service-principal tenant discovery is not supported with a transport. Cancelling
+  a statement does not abort a request already inside the transport; it ends at its
+  deadline. Each response body, CloudFetch chunks included, is read in full and copied
+  once more than without a transport.
+
+Without `WithTransport`, the dedicated kernel TLS knobs cover the common reasons for a
+custom transport:
 
 | Reason for a custom `WithTransport` | Kernel option |
 |---|---|
