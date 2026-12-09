@@ -371,7 +371,9 @@ KernelStatusCode kernel_auth_headers_set_error(KernelAuthHeaders* headers, const
  * statement does not abort a request already inside the callback; it ends at
  * its deadline. The callback must return by that deadline: a few seconds
  * after it the kernel stops waiting and fails the attempt as a timeout, while
- * the callback itself keeps running until it returns.
+ * the callback itself keeps running until it returns. A retry of that attempt
+ * calls the callback again, so a host that never returns holds one kernel
+ * thread per attempt until it does.
  *
  * The callback reads the request with kernel_http_request_* (method, full URL,
  * headers, body, and a deadline in milliseconds that covers the whole request),
@@ -429,7 +431,8 @@ uint64_t kernel_http_request_timeout_ms(const KernelHttpRequest* request);
  * KernelStatusCode_InvalidArgument and also fails the request, as do a NULL
  * header name or value and NULL `data` with a non-zero `len`. `data` may be
  * NULL when `len` is 0. `kind` is a KernelHttpErrorKind; `message` (may be
- * NULL) must not contain credentials or presigned URLs. */
+ * NULL) must not contain credentials. The kernel removes the user info, query
+ * and fragment of URLs in it. */
 KernelStatusCode kernel_http_response_set_status(KernelHttpResponse* response, int32_t status);
 KernelStatusCode kernel_http_response_add_header(KernelHttpResponse* response, const char* name,
                                                  const char* value);
