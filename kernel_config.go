@@ -89,13 +89,13 @@ func validateKernelConfigContext(ctx context.Context, cfg *config.Config) (kerne
 		return kernel.Auth{}, fmt.Errorf("databricks: a custom WithTransport (RoundTripper) is %w "+
 			"(the kernel uses its own HTTP stack); use the default (Thrift) backend", dbsqlerr.ErrNotSupportedByKernel)
 	}
-	// The federation wrapper exchanges in Go, outside the kernel's TLS and proxy stack.
+	// The federation wrapper exchanges in Go, outside the kernel's TLS and proxy
+	// stack, so the kernel-only TLS and proxy options cannot apply to it.
+	// WithSkipTLSHostVerify is not rejected: the exchange ignores it on Thrift too.
 	if _, ok := cfg.Authenticator.(*federatedAuthenticator); ok {
 		ke := cfg.KernelExperimental
 		var option string
 		switch {
-		case cfg.TLSConfig != nil && cfg.TLSConfig.InsecureSkipVerify:
-			option = "WithSkipTLSHostVerify"
 		case ke != nil && len(ke.TLSTrustedCertsPEM) > 0:
 			option = "WithKernelTrustedCerts"
 		case ke != nil && (ke.TLSClientCertConfigured || len(ke.TLSClientCertPEM) > 0 || len(ke.TLSClientKeyPEM) > 0):

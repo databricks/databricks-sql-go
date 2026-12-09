@@ -60,7 +60,6 @@ func TestValidateKernelFederationTLSAndProxy(t *testing.T) {
 		name  string
 		apply ConnOption
 	}{
-		{"WithSkipTLSHostVerify", WithSkipTLSHostVerify()},
 		{"WithKernelTrustedCerts", WithKernelTrustedCerts([]byte("test-ca"))},
 		{"WithKernelClientCertificate", WithKernelClientCertificate([]byte("test-cert"), []byte("test-key"))},
 		{"WithKernelSkipHostnameVerify", WithKernelSkipHostnameVerify()},
@@ -118,6 +117,15 @@ func TestValidateKernelFederationTLSAndProxy(t *testing.T) {
 		WithKernelSkipHostnameVerify()(c)
 		if _, err := validateKernelConfig(c); err != nil {
 			t.Fatalf("replaced federation should not be rejected: %v", err)
+		}
+	})
+	// As on Thrift, where the exchange also ignores this option.
+	t.Run("WithSkipTLSHostVerify is allowed", func(t *testing.T) {
+		c := baseKernelConfig()
+		federation[0].apply(c)
+		WithSkipTLSHostVerify()(c)
+		if _, err := validateKernelConfig(c); err != nil {
+			t.Fatalf("federation with WithSkipTLSHostVerify should validate: %v", err)
 		}
 	})
 	t.Run("empty options keep defaults", func(t *testing.T) {
