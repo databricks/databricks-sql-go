@@ -351,7 +351,10 @@ void kernel_set_call_context(uint64_t id);
  *
  * The callback receives the blocking call's context ID, or zero for calls
  * without an ID, kernel-owned closes, cleanup and other background work.
- * Caller-requested closes keep their ID. Result-stream work the kernel spawns
+ * kernel_session_close and kernel_executed_async_statement_close keep the
+ * caller's ID. kernel_executed_statement_close, kernel_statement_close and the
+ * automatic close after a drain send their DELETE with ID zero. Result-stream
+ * work the kernel spawns
  * (prefetch, link fetch and refresh) carries the ID active when it was spawned,
  * and may outlive the call or the stream. Keep IDs registered for the life of
  * a result stream and handle expired IDs safely, including after stream close
