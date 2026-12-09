@@ -240,39 +240,66 @@ custom transport:
 
 Both backends honor the standard `HTTP_PROXY` / `HTTPS_PROXY` / `NO_PROXY` environment
 variables, including `socks5://` and `socks5h://` proxy URLs. Credentials go in the URL userinfo
-(`socks5h://user:pass@proxy:1080`, RFC 1929 for SOCKS5).
+(`socks5h://user:pass@proxy:1080`, RFC 1929 for SOCKS5). On both paths the variables are read
+once per process and `ALL_PROXY` is ignored. Set them before the process starts: changing them
+while it runs is not supported. For example, an unparsable value that is set and cleared again
+between the first Thrift request and the first kernel connection is not detected, and the kernel
+path then connects directly.
 
-For a SOCKS `HTTPS_PROXY`, the kernel path keeps the Thrift path's behavior:
+On the kernel path, Go decides the proxy for every destination exactly as on the Thrift path.
+For each destination (scheme, host and port) the kernel connects to, whether the warehouse,
+CloudFetch storage, an OAuth or identity provider host, telemetry, feature flags or a redirect
+target, it asks the driver, which answers with `http.ProxyFromEnvironment` for that URL. The
+kernel asks once per destination per session and uses that answer for every connection and request
+to it. The warehouse host is decided as written in the DSN, as on the Thrift path, so `LOCALHOST`
+is proxied while `localhost` is not. Ports compare as numbers, so a port written `0443` is `443`.
+A destination the driver refuses fails the connection at once, without another dial. The
+precedence is:
 
-- `socks5://` is sent to the kernel as `socks5h://`, so the proxy resolves the
-  warehouse and CloudFetch host names, as on the Thrift path.
-- `socks5h://` resolves at the proxy on both paths.
-- `socks4://` and `socks4a://` fail at connect with `ErrInvalidKernelConfig` when the
-  warehouse uses the proxy. The Thrift path cannot use them either. When `NO_PROXY`
-  bypasses the warehouse, the URL is passed to the kernel as is, so the connection works
-  if no host needs the proxy; hosts that do, such as CloudFetch storage, go through the
-  SOCKS4 proxy, where the Thrift path would fail.
+1. `WithTransport`: the transport owns proxying, and the environment is not used.
+2. `WithKernelProxy`: that proxy and bypass list, used verbatim for every destination.
+3. Otherwise the environment, decided by Go per destination, even when no proxy variable is set.
 
-On the kernel path, the driver passes one proxy for every host (warehouse, CloudFetch
-storage and OAuth) together with `NO_PROXY` as the kernel's bypass list. It is the
-warehouse's proxy, or `HTTPS_PROXY` when the warehouse connects directly (for example
-through `NO_PROXY`). As on the Thrift path, these variables are read once per process. The
-warehouse always follows Go's `NO_PROXY` rules exactly. For other hosts, two things
-differ from the Thrift path:
+A `socks5://` proxy is used as `socks5h://`, so the proxy resolves host names, as with
+`net/http`. An `https://` proxy's TLS connection uses the kernel's TLS settings.
 
-- A `host:port` entry applies only with port 443 (CloudFetch storage and OAuth use 443);
-  entries for other ports are dropped, so those hosts stay proxied.
-- `.example.com` and `*.example.com` also bypass `example.com` itself.
+Where the kernel path differs from the Thrift path, it fails closed: the request fails and
+nothing connects directly. When the warehouse is affected, connect fails with
+`ErrInvalidKernelConfig`.
 
-`ALL_PROXY` differs between the paths. Thrift ignores it. On the kernel path, when the
-warehouse connects directly and no `HTTPS_PROXY` is set, the driver passes no proxy and the
-kernel reads `HTTPS_PROXY` / `ALL_PROXY` / `NO_PROXY` itself. A `socks5://` `ALL_PROXY`
-therefore resolves host names locally, and `socks4://` / `socks4a://` are accepted.
+- A `socks4://` or `socks4a://` proxy fails each destination that selects it. The Thrift path
+  fails at the proxy handshake.
+- A proxy URL with a scheme other than `http`, `https`, `socks5` or `socks5h` fails each
+  destination that selects it. The Thrift path sends an HTTP `CONNECT` to it.
+- A redirect from a plain-`http` destination to another scheme on the same host and port is not
+  followed, so a proxy credential is never sent on a different route. The Thrift path follows it.
+- A plain-`http` request that is redirected to a plain-`http` host behind a proxy with credentials
+  reaches that proxy without them and fails with the proxy's 407. The Thrift path sends them.
+- A set `HTTPS_PROXY` (or `HTTP_PROXY`) that Go cannot parse, such as one with an unescaped `%`
+  in the password, fails every destination of that scheme, including `NO_PROXY` hosts. This
+  holds for the rest of the process once such a value was set at startup or at the first kernel
+  connection, even if it is fixed later. The Thrift path ignores the variable and connects directly.
+
+One difference does not fail closed. Hosts the server hands out (a CloudFetch link, an OAuth or
+identity provider host, a redirect target) are matched case-insensitively on the kernel path, so
+an upper-case `LOCALHOST` there connects directly. The Thrift path proxies it when
+`HTTPS_PROXY` (or `HTTP_PROXY`) is set, because Go's `localhost` exemption is case-sensitive.
+
+What changes for existing kernel-path users of these variables (nothing changes without them):
+
+- `.example.com` and `*.example.com` no longer bypass `example.com` itself.
+- A `host:port` entry applies only to that port, for every host.
+- `NO_PROXY` entries are no longer dropped to keep a proxied warehouse proxied.
+- `ALL_PROXY` is no longer used.
+- Names under `localhost`, other than `localhost` itself, are proxied unless listed.
+- Non-ASCII `NO_PROXY` entries match their punycode host.
+- A `socks4://` or `socks4a://` proxy now fails every destination that selects it, including
+  CloudFetch storage when `NO_PROXY` bypasses the warehouse.
 
 | Connector option | Thrift | Kernel | Notes |
 |---|:---:|:---:|---|
-| *(environment)* | ✅ | ✅ | `HTTP(S)_PROXY` / `NO_PROXY`; `ALL_PROXY` on the kernel path only. |
-| `WithKernelProxy(KernelProxy{URL, Username, Password, BypassHosts})` | ❌ | ✅ | Explicit proxy with out-of-band credentials (basic auth, or RFC 1929 for SOCKS5) and a structured bypass list — the "advanced" fields the env-var path can't express. Overrides the environment proxy; a malformed URL is rejected at connect. The URL is passed to the kernel verbatim: `http`, `https`, `socks4`, `socks4a`, `socks5` and `socks5h` are accepted, and `socks4` / `socks5` resolve host names locally while `socks4a` / `socks5h` resolve them at the proxy. |
+| *(environment)* | ✅ | ✅ | `HTTP(S)_PROXY` / `NO_PROXY`, decided by Go per destination on both paths. |
+| `WithKernelProxy(KernelProxy{URL, Username, Password, BypassHosts})` | ❌ | ✅ | Explicit proxy with out-of-band credentials (basic auth, or RFC 1929 for SOCKS5) and a structured bypass list — the "advanced" fields the env-var path can't express. Overrides the environment proxy; a malformed URL is rejected at connect. The URL is passed to the kernel verbatim: `http`, `https`, `socks4`, `socks4a`, `socks5` and `socks5h` are accepted, and `socks4` / `socks5` resolve host names locally while `socks4a` / `socks5h` resolve them at the proxy. The bypass list uses the kernel's matching rules. |
 
 ## Telemetry
 

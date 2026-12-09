@@ -265,7 +265,7 @@ func (k *KernelBackend) OpenSession(ctx context.Context) error {
 		return err
 	}
 
-	// Proxy: env-derived or explicit (WithKernelProxy). See applyProxy.
+	// Proxy: the per-destination resolver or an explicit WithKernelProxy. See applyProxy.
 	if err := k.applyProxy(cfg); err != nil {
 		return err
 	}
@@ -350,7 +350,7 @@ func (k *KernelBackend) OpenSession(ctx context.Context) error {
 	err := call(func() C.KernelStatusCode { return C.kernel_session_open(cfg, &sess) })
 	consumed = true
 	if err != nil {
-		return fmt.Errorf("kernel: session_open: %w", toSessionOpenError(err, k.cfg.HTTPTransport != nil))
+		return fmt.Errorf("kernel: session_open: %w", toSessionOpenError(err, k.cfg.HTTPTransport != nil, k.cfg.ProxyResolver != nil))
 	}
 	k.session = sess
 	k.valid = true
@@ -422,15 +422,15 @@ func (k *KernelBackend) applyKernelTLS(cfg *C.KernelSessionConfig) error {
 	return nil
 }
 
-// applyProxy forwards the HTTP or SOCKS proxy config to the session config. The URL
-// is set when either the environment configured one or the caller supplied one via
-// WithKernelProxy (resolveKernelProxy decides which). The optional credentials and
-// bypass list ride along; each is NULL when empty. The env path keeps credentials
-// in the URL userinfo and sets the bypass list from NO_PROXY, translated to the
-// kernel's matching rules. A no-op when ProxyURL is empty, which leaves proxy
-// selection to the kernel's own env-var handling. The kernel applies the URL as an
-// explicit override of that env-var behavior.
+// applyProxy forwards the proxy config to the session config: the per-destination
+// ProxyResolver (the environment, decided by Go; see applyProxyResolver), or an
+// explicit WithKernelProxy URL with its optional credentials and bypass list (each
+// NULL when empty). resolveKernelProxy sets at most one of them. A no-op when
+// neither is set (WithTransport), which leaves proxying to the transport.
 func (k *KernelBackend) applyProxy(cfg *C.KernelSessionConfig) error {
+	if k.cfg.ProxyResolver != nil {
+		return k.applyProxyResolver(cfg)
+	}
 	if k.cfg.ProxyURL == "" {
 		return nil
 	}

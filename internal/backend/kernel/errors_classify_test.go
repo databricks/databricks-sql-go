@@ -183,16 +183,25 @@ func TestToSessionOpenError(t *testing.T) {
 	transient := &KernelError{Code: statusNetworkError, Message: "HTTP request failed after 4 attempts: refused", Retryable: true}
 	unavailable := &KernelError{Code: statusUnavailable, Message: "gone"}
 
-	got := toSessionOpenError(permanent, true)
+	got := toSessionOpenError(permanent, true, false)
 	assert.False(t, errors.Is(got, driver.ErrBadConn), "a permanent callback failure is not a bad connection")
 	assert.Same(t, permanent, got)
 
-	assert.True(t, errors.Is(toSessionOpenError(transient, true), driver.ErrBadConn), "a transient callback failure still reconnects")
-	assert.True(t, errors.Is(toSessionOpenError(unavailable, true), driver.ErrBadConn))
-	assert.True(t, errors.Is(toSessionOpenError(permanent, false), driver.ErrBadConn), "no callback: unchanged")
-	assert.Nil(t, toSessionOpenError(nil, true))
+	assert.True(t, errors.Is(toSessionOpenError(transient, true, false), driver.ErrBadConn), "a transient callback failure still reconnects")
+	assert.True(t, errors.Is(toSessionOpenError(unavailable, true, false), driver.ErrBadConn))
+	assert.True(t, errors.Is(toSessionOpenError(permanent, false, false), driver.ErrBadConn), "no callback: unchanged")
+	assert.Nil(t, toSessionOpenError(nil, true, false))
 	plain := errors.New("plain")
-	assert.Same(t, plain, toSessionOpenError(plain, true))
+	assert.Same(t, plain, toSessionOpenError(plain, true, false))
+
+	// With a proxy resolver only a refused destination is permanent: the answer
+	// is cached, so another dial gets the same refusal. Every other failure the
+	// kernel marks not retryable keeps the bad-connection wrap.
+	refused := &KernelError{Code: statusNetworkError, Message: "HTTP request failed: the proxy resolver refused https://idp.example.test/: no route", Retryable: false}
+	assert.Same(t, refused, toSessionOpenError(refused, false, true))
+	assert.True(t, errors.Is(toSessionOpenError(refused, false, false), driver.ErrBadConn), "no resolver: unchanged")
+	assert.True(t, errors.Is(toSessionOpenError(permanent, false, true), driver.ErrBadConn), "another non-retryable failure still reconnects")
+	assert.True(t, errors.Is(toSessionOpenError(transient, false, true), driver.ErrBadConn))
 }
 
 // toStatementError (execute/read path) must NEVER return driver.ErrBadConn — even

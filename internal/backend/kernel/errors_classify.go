@@ -183,15 +183,23 @@ func toConnError(err error) error {
 	return ke
 }
 
-// toSessionOpenError classifies a kernel_session_open failure. With a host HTTP
-// callback (WithTransport), the kernel marks a TLS failure or a response it
-// cannot accept as a NetworkError that is not retryable: a permanent failure, so
-// it is returned without the bad-connection wrap and database/sql does not dial
-// again. Every other failure goes through toConnError, so transient failures
-// still let database/sql reconnect.
-func toSessionOpenError(err error, hostHTTP bool) error {
-	if ke, ok := err.(*KernelError); ok && hostHTTP && ke.Code == statusNetworkError && !ke.Retryable {
-		return ke
+// proxyRefusalText is how the kernel's error for a destination the proxy
+// resolver refused starts (databricks-sql-kernel src/client/proxy_resolver.rs,
+// Display for Refused).
+const proxyRefusalText = "the proxy resolver refused "
+
+// toSessionOpenError classifies a kernel_session_open failure. Two kinds of
+// NetworkError the kernel marks not retryable are failures another dial cannot
+// fix, and are returned without the bad-connection wrap so database/sql does not
+// dial again: with a host HTTP callback (hostHTTP, WithTransport), a TLS failure
+// or a response the kernel cannot accept; with a proxy resolver, a destination
+// the resolver refused (the answer is cached, so a new dial gets it again).
+// Every other failure goes through toConnError, so database/sql can reconnect.
+func toSessionOpenError(err error, hostHTTP, proxyResolver bool) error {
+	if ke, ok := err.(*KernelError); ok && ke.Code == statusNetworkError && !ke.Retryable {
+		if hostHTTP || (proxyResolver && strings.Contains(ke.Message, proxyRefusalText)) {
+			return ke
+		}
 	}
 	return toConnError(err)
 }
