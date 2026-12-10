@@ -60,10 +60,11 @@ wire. They are listed under [Kernel client-result confs](#kernel-client-result-c
 
 Notes for the SEA/kernel backend:
 
-- A custom authenticator, token provider or federated token provider runs on every
-  kernel HTTP request, as on Thrift: `Authenticate` gets a fresh `POST` request for the
-  Thrift endpoint URL, not the kernel request's own method and path (the same request a
-  Thrift authenticator sees), and the `Authorization` and extra headers it sets are sent.
+- A custom authenticator, token provider or federated token provider runs on every kernel request
+  to the workspace (presigned CloudFetch downloads don't call it), as on Thrift: `Authenticate`
+  gets a fresh `POST` request for the Thrift endpoint URL, not the kernel request's own method
+  and path (the same method and URL a Thrift authenticator sees), and the `Authorization` and
+  extra headers it sets are sent.
   `User-Agent`, `Content-Type`, `Content-Length`, `Host`, `Transfer-Encoding`,
   `Connection`, `Accept-Encoding`, `x-databricks-org-id`,
   `x-databricks-metadata-operation-type`, `x-databricks-sea-can-run-fully-sync` and
@@ -82,7 +83,7 @@ Notes for the SEA/kernel backend:
   since the driver's token exchange does not use those kernel TLS or proxy settings. As on
   Thrift, the exchange does not apply `WithSkipTLSHostVerify`.
 - An authenticator error fails the request at once; Thrift retries it under `WithRetries`.
-  The kernel preserves the error identity when its message matches exactly, but a concurrent
+  The driver preserves the error identity when its message matches exactly, but a concurrent
   or earlier failure with the same text can be mistaken for it. The connection and its session
   stay usable. The kernel also calls the authenticator once before its first request at connect.
 - **U2M** is interactive: on a cache miss, connecting launches the browser to complete the

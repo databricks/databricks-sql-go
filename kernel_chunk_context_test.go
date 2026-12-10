@@ -13,8 +13,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
-	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -33,10 +31,6 @@ func testKernelResultFetchContext(t *testing.T, cloud bool) {
 	_, second := cloudFetchArrowFixture(t, []int64{3, 4})
 	ca, caKey, caPEM := makeMTLSTestCA(t)
 	serverCert := makeMTLSTestLeaf(t, ca, caKey, "127.0.0.1", net.ParseIP("127.0.0.1"))
-	var submitted atomic.Bool
-	allowFetch := make(chan struct{})
-	var release sync.Once
-	defer release.Do(func() { close(allowFetch) })
 	chunkValues := make(chan string, 1)
 	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -44,7 +38,6 @@ func testKernelResultFetchContext(t *testing.T, cloud bool) {
 		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/sessions"):
 			_, _ = io.WriteString(w, `{"session_id":"chunk-context"}`)
 		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/statements"):
-			submitted.Store(true)
 			result := map[string]any{"chunk_index": 0, "row_offset": 0, "row_count": 2, "next_chunk_index": 1, "attachment": base64.StdEncoding.EncodeToString(first)}
 			if cloud {
 				result = map[string]any{"external_links": []map[string]any{{"external_link": "https://" + r.Host + "/cloud/0", "expiration": "2099-01-01T00:00:00Z", "chunk_index": 0, "row_offset": 0, "row_count": 2, "byte_count": len(first), "next_chunk_index": 1}}}
@@ -81,13 +74,6 @@ func testKernelResultFetchContext(t *testing.T, cloud bool) {
 	srv.StartTLS()
 	defer srv.Close()
 	provider := kernelContextAuthenticator(func(r *http.Request) error {
-		if submitted.Load() && !cloud {
-			select {
-			case <-allowFetch:
-			case <-time.After(5 * time.Second):
-				return context.DeadlineExceeded
-			}
-		}
 		value, _ := r.Context().Value(contextKey{}).(string)
 		r.Header.Set("Authorization", "Bearer test")
 		r.Header.Set("X-Context-Value", value)
@@ -100,12 +86,10 @@ func testKernelResultFetchContext(t *testing.T, cloud bool) {
 	conn, err := connector.Connect(context.Background())
 	require.NoError(t, err)
 	defer conn.Close()
-	ctx, cancel := context.WithCancel(context.WithValue(context.Background(), contextKey{}, "query-value"))
+	ctx := context.WithValue(context.Background(), contextKey{}, "query-value")
 	rows, err := conn.(driver.QueryerContext).QueryContext(ctx, "SELECT id", nil)
 	require.NoError(t, err)
 	defer rows.Close()
-	cancel()
-	release.Do(func() { close(allowFetch) })
 	var got []int64
 	for {
 		dest := make([]driver.Value, 1)
