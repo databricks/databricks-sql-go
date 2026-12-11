@@ -21,6 +21,7 @@ func TestKernelE2EVolumePutGetRemove(t *testing.T) {
 		t.Skip("set DATABRICKS_PECOTESTING_VOLUME_PATH, such as /Volumes/main/default/e2etests, to run")
 	}
 	db := kernelTestDB(t)
+	t.Cleanup(func() { _ = db.Close() })
 	directory := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(directory, "source.csv"), []byte("id\n1\n"), 0o600))
 	object := fmt.Sprintf("%s/kernel_go_%d.csv", volume, time.Now().UnixNano())

@@ -235,7 +235,8 @@ kernel manages fetching below the C ABI).
 Kernel HTTP requests inherit the driver's ClientTimeout (900s by default). If
 that value is zero, the kernel uses its own 120s default; zero is neither
 unlimited nor an immediate timeout. For a Volume file transfer it is an idle limit
-rather than a total deadline.
+rather than a total deadline. WithClientQueryTimeout doesn't cover a transfer,
+which runs after the statement finishes; a context deadline limits one.
 
 OAuth U2M is interactive: on a cache miss, connecting launches the system browser and
 blocks until login completes or the kernel's ~120s callback timeout expires. Because
