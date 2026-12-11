@@ -30,11 +30,15 @@ import (
 
 // volumeServer answers every statement with one Volume instruction row and serves
 // the object it names at /object, answering storage requests with storageStatus.
+// With stalledStorage, storage holds each request until the client drops it, for
+// at most five seconds.
 type volumeServer struct {
 	*httptest.Server
 	statement       atomic.Value
 	storageRequests atomic.Int64
 }
+
+const stalledStorage = 0
 
 func newVolumeServer(t *testing.T, storageStatus int) *volumeServer {
 	s := &volumeServer{}
@@ -47,6 +51,13 @@ func newVolumeServer(t *testing.T, storageStatus int) *volumeServer {
 			_, _ = w.Write(s.statement.Load().([]byte))
 		case r.URL.Path == "/object":
 			s.storageRequests.Add(1)
+			if storageStatus == stalledStorage {
+				select {
+				case <-r.Context().Done():
+				case <-time.After(5 * time.Second):
+				}
+				return
+			}
 			w.WriteHeader(storageStatus)
 			_, _ = io.WriteString(w, "downloaded")
 		default:
@@ -165,5 +176,19 @@ func TestKernelVolumeStatements(t *testing.T) {
 		_, err := s.conn(t).ExecContext(driverctx.NewContextWithStagingInfo(ctx, []string{directory}), "PUT")
 		require.ErrorIs(t, err, fs.ErrNotExist)
 		require.Zero(t, s.storageRequests.Load())
+	})
+
+	t.Run("a context deadline stops a stalled transfer", func(t *testing.T) {
+		directory := t.TempDir()
+		s := newVolumeServer(t, stalledStorage)
+		s.instruct(t, "GET", filepath.Join(directory, "download.bin"))
+		conn := s.conn(t)
+		deadline, cancel := context.WithTimeout(driverctx.NewContextWithStagingInfo(ctx, []string{directory}), 200*time.Millisecond)
+		defer cancel()
+		started := time.Now()
+		_, err := conn.ExecContext(deadline, "GET")
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+		require.Less(t, time.Since(started), 3*time.Second)
+		require.EqualValues(t, 1, s.storageRequests.Load())
 	})
 }
