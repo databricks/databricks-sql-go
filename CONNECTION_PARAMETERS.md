@@ -78,9 +78,10 @@ Notes for the SEA/kernel backend:
   Kernel-initiated or late callbacks may use a background context. A provider that ignores
   its context cannot be interrupted by the driver.
 - On the kernel backend, the kernel exchanges foreign-issuer JWTs with the JWT-bearer grant
-  using its own TLS and proxy settings, and caches the exchanged token until it expires. A failed
-  exchange falls back to the source token for up to 60 seconds. On Thrift, the driver's wrapper
-  performs the exchange; it does not apply `WithSkipTLSHostVerify`.
+  using its own TLS and proxy settings. It caches an exchanged token until 40 seconds before
+  expiry; a token valid for 40 seconds or less is used once, not reused. A failed exchange falls
+  back to the source token for up to 60 seconds. On Thrift, the driver's wrapper performs the
+  exchange; it does not apply `WithSkipTLSHostVerify`.
 - An authenticator error fails the request at once; Thrift retries it under `WithRetries`.
   The driver preserves the error identity when its message matches exactly, but a concurrent
   or earlier failure with the same text can be mistaken for it. The connection and its session
