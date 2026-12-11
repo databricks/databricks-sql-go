@@ -629,7 +629,7 @@ func WithFederatedTokenProvider(baseProvider tokenprovider.TokenProvider) ConnOp
 	return func(c *config.Config) {
 		if baseProvider != nil {
 			// Wrap with federation provider that auto-detects need for token exchange
-			c.Authenticator = newFederatedAuthenticator(c, func(host string) auth.Authenticator {
+			c.Authenticator = newFederatedAuthenticator(c, baseProvider, "", func(host string) auth.Authenticator {
 				return tokenprovider.NewAuthenticator(tokenprovider.NewFederationProvider(baseProvider, host))
 			})
 		}
@@ -641,7 +641,7 @@ func WithFederatedTokenProviderAndClientID(baseProvider tokenprovider.TokenProvi
 	return func(c *config.Config) {
 		if baseProvider != nil {
 			// Wrap with federation provider for SP-wide federation
-			c.Authenticator = newFederatedAuthenticator(c, func(host string) auth.Authenticator {
+			c.Authenticator = newFederatedAuthenticator(c, baseProvider, clientID, func(host string) auth.Authenticator {
 				return tokenprovider.NewAuthenticator(tokenprovider.NewFederationProviderWithClientID(baseProvider, host, clientID))
 			})
 		}
@@ -653,14 +653,16 @@ func WithFederatedTokenProviderAndClientID(baseProvider tokenprovider.TokenProvi
 // option; reading the host when the option runs would exchange tokens against an
 // empty host and silently fall back to the raw token.
 type federatedAuthenticator struct {
-	cfg   *config.Config
-	build func(host string) auth.Authenticator
-	once  sync.Once
-	inner auth.Authenticator
+	cfg      *config.Config
+	base     tokenprovider.TokenProvider
+	clientID string
+	build    func(host string) auth.Authenticator
+	once     sync.Once
+	inner    auth.Authenticator
 }
 
-func newFederatedAuthenticator(cfg *config.Config, build func(host string) auth.Authenticator) auth.Authenticator {
-	return &federatedAuthenticator{cfg: cfg, build: build}
+func newFederatedAuthenticator(cfg *config.Config, base tokenprovider.TokenProvider, clientID string, build func(host string) auth.Authenticator) auth.Authenticator {
+	return &federatedAuthenticator{cfg: cfg, base: base, clientID: clientID, build: build}
 }
 
 // Authenticate implements auth.Authenticator.

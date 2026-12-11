@@ -241,13 +241,13 @@ func (k *KernelBackend) execute(ctx context.Context, req backend.ExecRequest) (b
 		// sqlstate/queryId, the one handle to what actually went wrong server-side.
 		if ctx.Err() != nil {
 			klogCtx(ctx, "Execute failed under cancelled ctx: kernelErr=%v ctxErr=%v", execErr, ctx.Err())
-			op.close()
+			op.close(false)
 			return op, fmt.Errorf("kernel: execute cancelled: %w (kernel error: %w)", ctx.Err(), k.external.wrapProviderFailure(toStatementError(execErr)))
 		}
 		klogCtx(ctx, "Execute failed: %v", execErr)
 		// We still return the PLAIN error (toStatementError, never ErrBadConn), so the
 		// conn is discarded without database/sql re-running the statement.
-		op.close()
+		op.close(false)
 		return op, fmt.Errorf("kernel: execute: %w", k.external.wrapProviderFailure(toStatementError(execErr)))
 	}
 	op.exec = exec
@@ -412,7 +412,7 @@ func (o *kernelOp) Results(ctx context.Context, callbacks *dbsqlrows.TelemetryCa
 		// Operation.Close on a Results error — so close the handles here to avoid
 		// leaking the statement / executed handle (and its server operation).
 		o.backend.evictIfSessionFatal(err)
-		o.close()
+		o.close(true)
 		return nil, fmt.Errorf("kernel: get_result_stream: %w", o.backend.external.wrapProviderFailure(toStatementError(err)))
 	}
 	return newKernelRows(ctx, o, stream, callbacks)
@@ -429,24 +429,17 @@ func (o *kernelOp) IsStaging(ctx context.Context) (bool, error) { return false, 
 // operation down, is a no-op) per the backend.Operation contract. closed reports
 // whether a close was actually issued.
 func (o *kernelOp) Close(ctx context.Context) (bool, error) {
-	return o.close(), nil
+	return o.close(false), nil
 }
 
 // close is the shared idempotent teardown used by both Operation.Close and
 // Rows.Close. Closing the executed handle first, then the statement, matches the
 // C ABI teardown order (result stream is closed by Rows before this runs).
-func (o *kernelOp) close() bool {
+func (o *kernelOp) close(wait bool) bool {
 	if o.closed {
 		return false
 	}
 	o.closed = true
-	if o.resultsCancel != nil {
-		o.resultsCancel()
-	}
-	if o.callContextID != 0 {
-		removeCallContext(o.callContextID)
-		o.callContextID = 0
-	}
 	// Report closed=true only when there was actually a handle to tear down. A
 	// handle-less op (e.g. the &kernelOp{} returned on the bound-params error
 	// path) reaches here via conn.ExecContext's unconditional Close; returning
@@ -455,8 +448,22 @@ func (o *kernelOp) close() bool {
 	// operation had no handle) and the Thrift backend's !hasHandle() behavior.
 	didClose := o.exec != nil || o.stmt != nil
 	if o.exec != nil {
-		C.kernel_executed_statement_close(o.exec)
+		if wait {
+			// Match Thrift's best-effort close while keeping the query context live.
+			_ = callWithContextID(o.callContextID, func() C.KernelStatusCode {
+				return C.kernel_executed_statement_close_wait(o.exec)
+			})
+		} else {
+			C.kernel_executed_statement_close(o.exec)
+		}
 		o.exec = nil
+	}
+	if o.resultsCancel != nil {
+		o.resultsCancel()
+	}
+	if o.callContextID != 0 {
+		removeCallContext(o.callContextID)
+		o.callContextID = 0
 	}
 	if o.stmt != nil {
 		C.kernel_statement_close(o.stmt)

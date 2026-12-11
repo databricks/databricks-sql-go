@@ -601,3 +601,9 @@ func TestSetAuthExternal(t *testing.T) {
 	authr := authenticatorFunc(func(*http.Request) error { return nil })
 	require.NoError(t, trySetAuth(Auth{Mode: AuthExternal, Authenticator: authr, RequestURL: "https://h.example:443/p"}))
 }
+
+func TestSetAuthExternalFederationFailure(t *testing.T) {
+	err := trySetFederationWithoutExternal()
+	require.Error(t, err)
+	require.ErrorContains(t, err, "set_auth_external_federation")
+}

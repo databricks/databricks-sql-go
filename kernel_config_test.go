@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"net/url"
 	"reflect"
-	"strings"
 	"testing"
 	"time"
 
@@ -53,90 +52,6 @@ func baseKernelConfig() *config.Config {
 	c.HTTPPath = "/sql/1.0/warehouses/abc"
 	c.AccessToken = "dapi-x"
 	return c
-}
-
-func TestValidateKernelFederationTLSAndProxy(t *testing.T) {
-	options := []struct {
-		name  string
-		apply ConnOption
-	}{
-		{"WithKernelTrustedCerts", WithKernelTrustedCerts([]byte("test-ca"))},
-		{"WithKernelClientCertificate", WithKernelClientCertificate([]byte("test-cert"), []byte("test-key"))},
-		{"WithKernelSkipHostnameVerify", WithKernelSkipHostnameVerify()},
-		{"WithKernelProxy", WithKernelProxy(KernelProxy{URL: "http://localhost:3128"})},
-	}
-	provider := tokenprovider.NewStaticTokenProvider("not-a-jwt")
-	federation := []struct {
-		name  string
-		apply ConnOption
-	}{
-		{"WithFederatedTokenProvider", WithFederatedTokenProvider(provider)},
-		{"WithFederatedTokenProviderAndClientID", WithFederatedTokenProviderAndClientID(provider, "test-client")},
-	}
-	for _, f := range federation {
-		t.Run(f.name+"/alone", func(t *testing.T) {
-			c := baseKernelConfig()
-			f.apply(c)
-			if _, err := validateKernelConfig(c); err != nil {
-				t.Fatalf("federation alone should validate: %v", err)
-			}
-		})
-		for _, option := range options {
-			for _, federationFirst := range []bool{true, false} {
-				t.Run(fmt.Sprintf("%s/%s/federation-first-%t", f.name, option.name, federationFirst), func(t *testing.T) {
-					c := baseKernelConfig()
-					if federationFirst {
-						f.apply(c)
-						option.apply(c)
-					} else {
-						option.apply(c)
-						f.apply(c)
-					}
-					_, err := validateKernelConfig(c)
-					if !errors.Is(err, dbsqlerr.ErrInvalidKernelConfig) || !strings.Contains(err.Error(), f.name) ||
-						!strings.Contains(err.Error(), option.name) || !strings.Contains(err.Error(), "exchange runs in the driver") {
-						t.Fatalf("expected %s and %s rejection as ErrInvalidKernelConfig, got %v", f.name, option.name, err)
-					}
-				})
-			}
-		}
-	}
-	for _, option := range options {
-		t.Run(option.name+"/alone", func(t *testing.T) {
-			c := baseKernelConfig()
-			option.apply(c)
-			if _, err := validateKernelConfig(c); err != nil {
-				t.Fatalf("option alone should validate: %v", err)
-			}
-		})
-	}
-	t.Run("last authenticator wins", func(t *testing.T) {
-		c := baseKernelConfig()
-		federation[0].apply(c)
-		WithAccessToken("test-token")(c)
-		WithKernelSkipHostnameVerify()(c)
-		if _, err := validateKernelConfig(c); err != nil {
-			t.Fatalf("replaced federation should not be rejected: %v", err)
-		}
-	})
-	// As on Thrift, where the exchange also ignores this option.
-	t.Run("WithSkipTLSHostVerify is allowed", func(t *testing.T) {
-		c := baseKernelConfig()
-		federation[0].apply(c)
-		WithSkipTLSHostVerify()(c)
-		if _, err := validateKernelConfig(c); err != nil {
-			t.Fatalf("federation with WithSkipTLSHostVerify should validate: %v", err)
-		}
-	})
-	t.Run("empty options keep defaults", func(t *testing.T) {
-		c := baseKernelConfig()
-		federation[0].apply(c)
-		WithKernelTrustedCerts(nil)(c)
-		WithKernelProxy(KernelProxy{})(c)
-		if _, err := validateKernelConfig(c); err != nil {
-			t.Fatalf("empty CA and proxy should not be rejected: %v", err)
-		}
-	})
 }
 
 // validateKernelConfig enforces the kernel backend's "nothing silently ignored"
@@ -290,9 +205,8 @@ func TestValidateKernelConfig(t *testing.T) {
 	})
 
 	t.Run("provider APIs resolve to the per-request External bridge", func(t *testing.T) {
-		// Each provider API routes its authenticator to the kernel unchanged; nothing
-		// is resolved at connect (no one-time token snapshot), so the provider is only
-		// called by the kernel, once per request.
+		// Each provider API routes through External without a connect-time token snapshot.
+		// Federation supplies the base provider and enables the kernel exchange.
 		for _, tc := range []struct {
 			name  string
 			apply func(c *config.Config, getToken func() (string, error))
@@ -323,8 +237,16 @@ func TestValidateKernelConfig(t *testing.T) {
 				if err != nil {
 					t.Fatalf("provider API should validate on the kernel path, got %v", err)
 				}
-				if a.Mode != kernel.AuthExternal || a.Authenticator != c.Authenticator {
-					t.Fatalf("auth = %+v, want External carrying cfg.Authenticator", a)
+				fed, federated := c.Authenticator.(*federatedAuthenticator)
+				if a.Mode != kernel.AuthExternal || a.ExternalFederation != federated {
+					t.Fatal("incorrect external auth mode or federation setting")
+				}
+				if federated {
+					if a.FederationClientID != fed.clientID {
+						t.Fatal("federation client ID was not forwarded")
+					}
+				} else if a.Authenticator != c.Authenticator {
+					t.Fatal("non-federated authenticator was not forwarded")
 				}
 				if want := "https://h.databricks.com:443/sql/1.0/warehouses/abc"; a.RequestURL != want {
 					t.Errorf("RequestURL = %q, want %q", a.RequestURL, want)
@@ -339,8 +261,8 @@ func TestValidateKernelConfig(t *testing.T) {
 					if err := a.Authenticator.Authenticate(req); err != nil {
 						t.Fatalf("Authenticate: %v", err)
 					}
-					if got := req.Header.Get("Authorization"); got != fmt.Sprintf("Bearer tok-%d", want) {
-						t.Errorf("Authorization = %q, want Bearer tok-%d", got, want)
+					if req.Header.Get("Authorization") != fmt.Sprintf("Bearer tok-%d", want) {
+						t.Error("provider did not supply the expected authorization header")
 					}
 				}
 			})

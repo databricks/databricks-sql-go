@@ -12,6 +12,7 @@ import (
 
 	"github.com/databricks/databricks-sql-go/v2/auth/noop"
 	"github.com/databricks/databricks-sql-go/v2/auth/pat"
+	"github.com/databricks/databricks-sql-go/v2/auth/tokenprovider"
 	dbsqlerr "github.com/databricks/databricks-sql-go/v2/errors"
 	"github.com/databricks/databricks-sql-go/v2/internal/backend/kernel"
 	"github.com/databricks/databricks-sql-go/v2/internal/client"
@@ -88,27 +89,6 @@ func validateKernelConfigContext(ctx context.Context, cfg *config.Config) (kerne
 	if cfg.Transport != nil {
 		return kernel.Auth{}, fmt.Errorf("databricks: a custom WithTransport (RoundTripper) is %w "+
 			"(the kernel uses its own HTTP stack); use the default (Thrift) backend", dbsqlerr.ErrNotSupportedByKernel)
-	}
-	// The federation wrapper exchanges in Go, outside the kernel's TLS and proxy
-	// stack, so the kernel-only TLS and proxy options cannot apply to it.
-	// WithSkipTLSHostVerify is not rejected: the exchange ignores it on Thrift too.
-	if _, ok := cfg.Authenticator.(*federatedAuthenticator); ok {
-		ke := cfg.KernelExperimental
-		var option string
-		switch {
-		case ke != nil && len(ke.TLSTrustedCertsPEM) > 0:
-			option = "WithKernelTrustedCerts"
-		case ke != nil && (ke.TLSClientCertConfigured || len(ke.TLSClientCertPEM) > 0 || len(ke.TLSClientKeyPEM) > 0):
-			option = "WithKernelClientCertificate"
-		case ke != nil && ke.TLSSkipHostnameVerify:
-			option = "WithKernelSkipHostnameVerify"
-		case ke != nil && ke.ProxyURL != "":
-			option = "WithKernelProxy"
-		}
-		if option != "" {
-			return kernel.Auth{}, fmt.Errorf("databricks: WithFederatedTokenProvider or WithFederatedTokenProviderAndClientID with %s is %w: "+
-				"the federated token exchange runs in the driver and does not use the kernel's TLS or proxy settings", option, dbsqlerr.ErrInvalidKernelConfig)
-		}
 	}
 	// Auth: resolve the kernel auth form (PAT / OAuth M2M / U2M / External) off
 	// cfg.Authenticator, the single source of truth.
@@ -428,12 +408,19 @@ func resolveKernelProxy(cfg *config.Config, kc *kernel.Config) error {
 //   - implements M2MCredentialsProvider → M2M (client id + secret)
 //   - implements U2MCredentialsProvider → U2M (browser/PKCE; kernel-owned flow)
 //   - PAT / nil / noop                  → PAT (from AccessToken or a *pat.PATAuth)
-//   - anything else (custom authenticator, token-provider / external / static /
-//     federated token provider) → External: the kernel calls Authenticate on a
-//     throwaway request for every HTTP request, as the Thrift transport does, so
-//     the authenticator's own caching, refresh and federation exchange apply.
+//   - federated token provider → External with kernel-managed federation
+//   - anything else (custom authenticator, token-provider / external / static) →
+//     External: the kernel calls Authenticate on a throwaway request.
 func resolveKernelAuthContext(_ context.Context, cfg *config.Config) (kernel.Auth, error) {
 	switch a := cfg.Authenticator.(type) {
+	case *federatedAuthenticator:
+		return kernel.Auth{
+			Mode:               kernel.AuthExternal,
+			Authenticator:      tokenprovider.NewAuthenticator(a.base),
+			RequestURL:         kernelRequestURL(cfg),
+			ExternalFederation: true,
+			FederationClientID: a.clientID,
+		}, nil
 	case kernel.M2MCredentialsProvider:
 		clientID, clientSecret := a.M2MCredentials()
 		return kernel.Auth{Mode: kernel.AuthM2M, ClientID: clientID, ClientSecret: clientSecret, Scopes: a.M2MScopes()}, nil

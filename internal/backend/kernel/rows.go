@@ -216,10 +216,6 @@ func (r *kernelRows) Close() error {
 	}
 	r.closed = true
 	closeStart := time.Now()
-	// Release the detached results context so an aborted Close doesn't leak it.
-	if r.cancel != nil {
-		r.cancel()
-	}
 	if r.cur != nil {
 		r.cur.Release()
 		r.cur = nil
@@ -229,13 +225,15 @@ func (r *kernelRows) Close() error {
 		r.stream = nil
 	}
 	if r.op != nil {
-		r.op.close()
+		r.op.close(true)
+	}
+	if r.cancel != nil {
+		r.cancel()
 	}
 	// Fire the close telemetry callback so the kernel path records CLOSE_STATEMENT /
 	// execution latency / statement success-or-failure like the Thrift path does
-	// (conn gates this on OnClose being called). The kernel teardown has no fallible
-	// close RPC — the C stream/statement closes don't surface an error — so closeErr
-	// is nil; iterationErr carries any failure seen during Next().
+	// (conn gates this on OnClose being called). The statement close is best-effort,
+	// so closeErr is nil; iterationErr carries any failure seen during Next().
 	if r.callbacks != nil && r.callbacks.OnClose != nil {
 		r.callbacks.OnClose(time.Since(closeStart).Milliseconds(), r.chunkCount, r.iterationErr, nil)
 	}

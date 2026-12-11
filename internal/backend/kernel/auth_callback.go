@@ -7,7 +7,7 @@ package kernel
 #include <stdlib.h>
 #include "databricks_kernel.h"
 
-// Adapters with the exact KernelAuthHeadersCallback / KernelAuthReleaseCallback
+// Adapters with the exact KernelAuthHeadersContextCallback / KernelAuthReleaseCallback
 // signatures that forward to the Go exports below, so no function-pointer cast
 // is needed (same pattern as the log callback).
 int32_t kernelAuthHeadersTrampoline(void* user_data, uint64_t call_context, KernelAuthHeaders* headers);
@@ -16,7 +16,7 @@ static int32_t kernelAuthHeadersAdapter(void* user_data, uint64_t call_context, 
     return kernelAuthHeadersTrampoline(user_data, call_context, headers);
 }
 static void kernelAuthReleaseAdapter(void* user_data) { kernelAuthReleaseTrampoline(user_data); }
-static KernelAuthHeadersCallback kernel_auth_headers_cb(void) { return kernelAuthHeadersAdapter; }
+static KernelAuthHeadersContextCallback kernel_auth_headers_cb(void) { return kernelAuthHeadersAdapter; }
 static KernelAuthReleaseCallback kernel_auth_release_cb(void) { return kernelAuthReleaseAdapter; }
 */
 import "C"
@@ -76,7 +76,7 @@ func setAuthExternal(cfg *C.KernelSessionConfig, ext *externalAuth) error {
 	slot := (*C.uintptr_t)(C.malloc(C.size_t(unsafe.Sizeof(C.uintptr_t(0)))))
 	*slot = C.uintptr_t(h)
 	err := call(func() C.KernelStatusCode {
-		return C.kernel_session_config_set_auth_external(
+		return C.kernel_session_config_set_auth_external_with_context(
 			cfg, C.kernel_auth_headers_cb(), C.kernel_auth_release_cb(), unsafe.Pointer(slot))
 	})
 	if err != nil {

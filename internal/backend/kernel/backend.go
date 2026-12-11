@@ -670,6 +670,11 @@ func (k *KernelBackend) setAuth(cfg *C.KernelSessionConfig) error {
 		if err := setAuthExternal(cfg, k.external); err != nil {
 			return fmt.Errorf("kernel: set_auth_external: %w", toConnError(err))
 		}
+		if k.cfg.Auth.ExternalFederation {
+			if err := setAuthExternalFederation(cfg, k.cfg.Auth.FederationClientID); err != nil {
+				return err
+			}
+		}
 	default: // AuthPAT
 		tok := newCStr(k.cfg.Auth.Token)
 		defer tok.free()
@@ -680,6 +685,27 @@ func (k *KernelBackend) setAuth(cfg *C.KernelSessionConfig) error {
 		}
 	}
 	return nil
+}
+
+func setAuthExternalFederation(cfg *C.KernelSessionConfig, clientID string) error {
+	id := newCStrOrNull(clientID)
+	defer id.free()
+	if err := call(func() C.KernelStatusCode {
+		return C.kernel_session_config_set_auth_external_federation(cfg, id.c)
+	}); err != nil {
+		return fmt.Errorf("kernel: set_auth_external_federation: %w", toConnError(err))
+	}
+	return nil
+}
+
+// trySetFederationWithoutExternal exercises the setter's error path on a fresh config.
+func trySetFederationWithoutExternal() error {
+	var cfg *C.KernelSessionConfig
+	if err := call(func() C.KernelStatusCode { return C.kernel_session_config_new(&cfg) }); err != nil {
+		return err
+	}
+	defer C.kernel_session_config_free(cfg)
+	return setAuthExternalFederation(cfg, "")
 }
 
 // joinScopes renders OAuth scopes as the comma-separated form the kernel scope

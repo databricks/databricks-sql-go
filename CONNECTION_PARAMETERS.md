@@ -71,17 +71,16 @@ Notes for the SEA/kernel backend:
   `x-databricks-require-thrift-native-metadata` are ignored. A value with CR, LF or NUL
   fails the request. The caller's context and deadline reach the provider during execution;
   cancel requests retain context values but detach cancellation. Result fetches likewise
-  retain the query's values and detach cancellation after execution, as on Thrift. A result
-  provider call already in flight at that transition can still observe caller cancellation;
-  if an inline prefetch fails, the error surfaces during row iteration without an auth retry.
+  retain the query's values and detach cancellation after execution, as does statement close
+  after a query, matching Thrift. A result provider call already in flight at that transition
+  can still observe caller cancellation; if an inline prefetch fails, the error surfaces during
+  row iteration without an auth retry.
   Kernel-initiated or late callbacks may use a background context. A provider that ignores
   its context cannot be interrupted by the driver.
-- Token federation is done by the driver's own wrapper, as on Thrift (an exchange per
-  request, no cache); the kernel's own federation exchange does not run for these modes.
-  The kernel path rejects federation combined with `WithKernelClientCertificate`,
-  `WithKernelSkipHostnameVerify`, or a non-empty `WithKernelTrustedCerts` or `WithKernelProxy`,
-  since the driver's token exchange does not use those kernel TLS or proxy settings. As on
-  Thrift, the exchange does not apply `WithSkipTLSHostVerify`.
+- On the kernel backend, the kernel exchanges foreign-issuer JWTs with the JWT-bearer grant
+  using its own TLS and proxy settings, and caches the exchanged token until it expires. A failed
+  exchange falls back to the source token for up to 60 seconds. On Thrift, the driver's wrapper
+  performs the exchange; it does not apply `WithSkipTLSHostVerify`.
 - An authenticator error fails the request at once; Thrift retries it under `WithRetries`.
   The driver preserves the error identity when its message matches exactly, but a concurrent
   or earlier failure with the same text can be mistaken for it. The connection and its session

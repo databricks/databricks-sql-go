@@ -48,8 +48,10 @@ type Auth struct {
 	RedirectPort uint16   // U2M — no user option today; 0 → kernel default port (8030)
 	// External: the authenticator and the URL of the throwaway request it
 	// authenticates once per kernel request (the C callback carries no URL).
-	Authenticator auth.Authenticator
-	RequestURL    string
+	Authenticator      auth.Authenticator
+	RequestURL         string
+	ExternalFederation bool
+	FederationClientID string
 }
 
 // externalHeaders runs authr on a throwaway POST to url, as the Thrift transport
