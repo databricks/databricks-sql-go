@@ -221,9 +221,11 @@ RUST_LOG. Filter on the target databricks::sql::kernel (note the colons):
 
 Supported on the kernel backend: PAT and OAuth (M2M via WithClientCredentials, U2M
 via the authType=oauthU2M DSN param); custom authenticators and token providers
-(WithAuthenticator, WithTokenProvider, WithExternalToken, WithStaticToken,
-WithFederatedTokenProvider*), whose Authenticate runs on every kernel request with a
-POST to the Thrift endpoint URL (not the kernel request's own method and path); reading scalar, nested, and complex-typed
+(WithAuthenticator, WithTokenProvider, WithExternalToken, WithStaticToken), whose
+Authenticate runs on every kernel request to the workspace with a POST to the Thrift
+endpoint URL (not the kernel request's own method and path); federated token providers
+(WithFederatedTokenProvider*), whose base provider runs on every such request while the
+kernel performs and caches the token exchange; reading scalar, nested, and complex-typed
 results (CloudFetch is transparent); bound query parameters (positional and named);
 context cancellation during execute; the initial namespace (WithInitialNamespace,
 applied post-connect via USE CATALOG / USE SCHEMA); metric-view metadata

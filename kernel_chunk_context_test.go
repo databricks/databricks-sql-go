@@ -207,7 +207,11 @@ func TestKernelStatementCloseContext(t *testing.T) {
 				}
 			}
 			closed := make(chan error, 1)
-			go func() { closed <- rows.Close() }()
+			started := make(chan struct{})
+			go func() {
+				close(started)
+				closed <- rows.Close()
+			}()
 			select {
 			case got := <-deletes:
 				require.Equal(t, "query-value", got.value)
@@ -216,24 +220,37 @@ func TestKernelStatementCloseContext(t *testing.T) {
 				releaseDelete()
 				t.Fatal("query DELETE did not arrive")
 			}
+			<-started
 			select {
 			case <-closed:
 				releaseDelete()
 				t.Fatal("rows.Close returned before DELETE completed")
-			default:
+			case <-time.After(200 * time.Millisecond):
 			}
 			releaseDelete()
 			select {
 			case err := <-closed:
-				require.NoError(t, err)
+				if tc.status != 0 {
+					require.ErrorContains(t, err, "kernel: close:")
+				} else {
+					require.NoError(t, err)
+				}
 			case <-time.After(3 * time.Second):
 				t.Fatal("rows.Close did not return")
 			}
 			require.NoError(t, rows.Close())
+			if tc.status != 0 {
+				select {
+				case got := <-deletes:
+					require.Empty(t, got.value, "drop retry must not carry the query context")
+				case <-time.After(3 * time.Second):
+					t.Fatal("drop retry DELETE did not arrive")
+				}
+			}
 			select {
 			case <-deletes:
-				t.Fatal("double Close sent another DELETE")
-			default:
+				t.Fatal("unexpected additional DELETE")
+			case <-time.After(200 * time.Millisecond):
 			}
 		})
 	}

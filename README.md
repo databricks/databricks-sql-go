@@ -323,8 +323,9 @@ M2M requests the `all-apis` scope by default. For a secret limited to other scop
 
 Notes for the SEA/kernel backend:
 
-- Custom authenticators and token providers, federated ones included, run on every
-  kernel request, as on Thrift; see [CONNECTION_PARAMETERS.md](CONNECTION_PARAMETERS.md#authentication).
+- Custom authenticators and token providers run on every kernel request to the workspace, as on
+  Thrift. For federated providers, the base provider runs per request and the kernel performs and
+  caches the token exchange; see [CONNECTION_PARAMETERS.md](CONNECTION_PARAMETERS.md#authentication).
 - **U2M** is interactive: on a cache miss, connecting launches the browser and a
   connect-context **deadline is not honored** during the login window. U2M scopes are at
   parity with Thrift. Use PAT or M2M for headless/deadline-bound connects.

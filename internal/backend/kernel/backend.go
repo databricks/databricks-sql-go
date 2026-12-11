@@ -698,16 +698,6 @@ func setAuthExternalFederation(cfg *C.KernelSessionConfig, clientID string) erro
 	return nil
 }
 
-// trySetFederationWithoutExternal exercises the setter's error path on a fresh config.
-func trySetFederationWithoutExternal() error {
-	var cfg *C.KernelSessionConfig
-	if err := call(func() C.KernelStatusCode { return C.kernel_session_config_new(&cfg) }); err != nil {
-		return err
-	}
-	defer C.kernel_session_config_free(cfg)
-	return setAuthExternalFederation(cfg, "")
-}
-
 // joinScopes renders OAuth scopes as the comma-separated form the kernel scope
 // setters expect. Empty (no scopes) yields "" so setAuth passes NULL (U2M) or skips
 // set_oauth_scopes (M2M) and the kernel applies its default scope set.

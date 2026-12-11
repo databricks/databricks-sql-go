@@ -224,21 +224,22 @@ func (r *kernelRows) Close() error {
 		C.kernel_result_stream_close(r.stream)
 		r.stream = nil
 	}
+	var closeErr error
 	if r.op != nil {
-		r.op.close(true)
+		_, closeErr = r.op.close(true)
 	}
 	if r.cancel != nil {
 		r.cancel()
 	}
 	// Fire the close telemetry callback so the kernel path records CLOSE_STATEMENT /
 	// execution latency / statement success-or-failure like the Thrift path does
-	// (conn gates this on OnClose being called). The statement close is best-effort,
-	// so closeErr is nil; iterationErr carries any failure seen during Next().
+	// (conn gates this on OnClose being called). Report any awaited statement-close
+	// failure separately from an iteration failure, as on Thrift.
 	if r.callbacks != nil && r.callbacks.OnClose != nil {
-		r.callbacks.OnClose(time.Since(closeStart).Milliseconds(), r.chunkCount, r.iterationErr, nil)
+		r.callbacks.OnClose(time.Since(closeStart).Milliseconds(), r.chunkCount, r.iterationErr, closeErr)
 	}
 	klogCtx(r.ctx, "kernelRows closed")
-	return nil
+	return closeErr
 }
 
 // Next fills dest with the next row's values, advancing across batches. Returns

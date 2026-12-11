@@ -429,15 +429,16 @@ func (o *kernelOp) IsStaging(ctx context.Context) (bool, error) { return false, 
 // operation down, is a no-op) per the backend.Operation contract. closed reports
 // whether a close was actually issued.
 func (o *kernelOp) Close(ctx context.Context) (bool, error) {
-	return o.close(false), nil
+	return o.close(false)
 }
 
 // close is the shared idempotent teardown used by both Operation.Close and
 // Rows.Close. Closing the executed handle first, then the statement, matches the
-// C ABI teardown order (result stream is closed by Rows before this runs).
-func (o *kernelOp) close(wait bool) bool {
+// C ABI teardown order (result stream is closed by Rows before this runs). Waiting
+// reports the server close error after releasing the query context and handles.
+func (o *kernelOp) close(wait bool) (bool, error) {
 	if o.closed {
-		return false
+		return false, nil
 	}
 	o.closed = true
 	// Report closed=true only when there was actually a handle to tear down. A
@@ -447,10 +448,11 @@ func (o *kernelOp) close(wait bool) bool {
 	// the server. Matches the backend.Operation contract (closed=false when the
 	// operation had no handle) and the Thrift backend's !hasHandle() behavior.
 	didClose := o.exec != nil || o.stmt != nil
+	var closeErr error
 	if o.exec != nil {
 		if wait {
-			// Match Thrift's best-effort close while keeping the query context live.
-			_ = callWithContextID(o.callContextID, func() C.KernelStatusCode {
+			// Await the server close while the query context is still registered.
+			closeErr = callWithContextID(o.callContextID, func() C.KernelStatusCode {
 				return C.kernel_executed_statement_close_wait(o.exec)
 			})
 		} else {
@@ -470,7 +472,11 @@ func (o *kernelOp) close(wait bool) bool {
 		o.stmt = nil
 	}
 	klog("kernelOp closed (didClose=%v)", didClose)
-	return didClose
+	if closeErr != nil {
+		o.backend.evictIfSessionFatal(closeErr)
+		return didClose, fmt.Errorf("kernel: close: %w", o.backend.external.wrapProviderFailure(toStatementError(closeErr)))
+	}
+	return didClose, nil
 }
 
 // ExecutionError wraps cause as the driver's execution error so it satisfies the
