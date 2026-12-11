@@ -244,7 +244,7 @@ func TestAuthenticateTokenUsesSuppliedClientAndTimeout(t *testing.T) {
 	original := getConfig
 	t.Cleanup(func() { getConfig = original })
 	getConfig = func(_ context.Context, _, clientID, clientSecret string, scopes []string) (clientcredentials.Config, error) {
-		return clientcredentials.Config{ClientID: clientID, ClientSecret: clientSecret, TokenURL: "https://example.com/token", Scopes: scopes}, nil
+		return clientcredentials.Config{ClientID: clientID, ClientSecret: clientSecret, TokenURL: "https://example.com/token", Scopes: scopes}, nil //nolint:gosec // G101: fake credentials for the token transport test
 	}
 
 	var remaining time.Duration

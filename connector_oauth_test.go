@@ -35,11 +35,11 @@ func TestWithTransportAppliesToOAuthM2M(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
 		case "/.well-known/databricks-config":
-			fmt.Fprintf(w, `{"oidc_endpoint":"https://%s/oidc"}`, host)
+			_, _ = fmt.Fprintf(w, `{"oidc_endpoint":"https://%s/oidc"}`, host)
 		case "/oidc/.well-known/openid-configuration":
-			fmt.Fprintf(w, `{"issuer":"https://%s/oidc","token_endpoint":%q}`, host, tokenURL)
+			_, _ = fmt.Fprintf(w, `{"issuer":"https://%s/oidc","token_endpoint":%q}`, host, tokenURL)
 		case "/oidc/v1/token":
-			fmt.Fprint(w, `{"access_token":"m2m-token","token_type":"Bearer","expires_in":3600}`)
+			_, _ = fmt.Fprint(w, `{"access_token":"m2m-token","token_type":"Bearer","expires_in":3600}`)
 		default:
 			http.NotFound(w, r)
 		}
@@ -196,7 +196,7 @@ func TestOAuthAuthenticatorsRemainCompatibleWithKernel(t *testing.T) {
 				assert.Equal(t, "id", a.ClientID)
 				assert.Equal(t, "secret", a.ClientSecret)
 			}
-			c, err = NewConnector(WithServerHostname(host), WithUseKernel(true), WithAuthenticator(tc.auth), WithTransport(http.DefaultTransport))
+			_, err = NewConnector(WithServerHostname(host), WithUseKernel(true), WithAuthenticator(tc.auth), WithTransport(http.DefaultTransport))
 			require.NoError(t, err)
 			v := reflect.ValueOf(tc.auth).Elem().FieldByName("httpClient")
 			require.True(t, v.IsValid())

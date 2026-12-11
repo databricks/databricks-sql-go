@@ -23,9 +23,9 @@ func TestAuthenticatorDiscoveryUsesWithHTTPClient(t *testing.T) {
 	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/.well-known/databricks-config":
-			fmt.Fprintf(w, `{"oidc_endpoint":"https://%s/oidc"}`, host)
+			_, _ = fmt.Fprintf(w, `{"oidc_endpoint":"https://%s/oidc"}`, host)
 		case "/oidc/.well-known/openid-configuration":
-			fmt.Fprintf(w, `{"issuer":"https://%s/oidc","authorization_endpoint":"https://%s/oidc/v1/authorize","token_endpoint":%q}`,
+			_, _ = fmt.Fprintf(w, `{"issuer":"https://%s/oidc","authorization_endpoint":"https://%s/oidc/v1/authorize","token_endpoint":%q}`,
 				host, host, tokenURL)
 		default:
 			http.NotFound(w, r)
