@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Behavior change:** On the kernel backend, `Rows.Close` now waits for the server to close the statement and returns any close error, as on Thrift.
+
 ## v2.1.0 (2026-12-09)
 
 ### Driver changes

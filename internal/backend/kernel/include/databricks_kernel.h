@@ -359,8 +359,10 @@ void kernel_set_call_context(uint64_t id);
  * caller's ID. The automatic close after a drain carries the ID of the call
  * that reached the end of the stream. kernel_executed_statement_close_wait sends
  * the DELETE with the caller's ID, or waits for that automatic close, and returns
- * after the DELETE completes. kernel_executed_statement_close on a statement
- * that was not drained, and the drop fallback, use zero. Result-stream work the kernel spawns
+ * after the DELETE completes. If it fails, freeing the handle retries the close
+ * once in the background with ID zero. kernel_executed_statement_close on a
+ * statement that was not drained, and the drop fallback, use zero. Result-stream
+ * work the kernel spawns
  * (prefetch, link fetch and refresh) carries the ID active when it was spawned,
  * and may outlive the call or the stream. Keep IDs registered for the life of
  * a result stream and handle expired IDs safely, including after stream close
@@ -388,10 +390,12 @@ KernelStatusCode kernel_session_config_set_auth_external_with_context(
  * the session HTTP client; successes are cached until 40 seconds before expiry,
  * and failures use the original token for up to 60 seconds. An exchanged token
  * with a lifetime of 40 seconds or less is used once but not reused. The cache
- * holds at most 1024 source tokens, evicting the oldest when full, so either
- * can be retried sooner.
- * Other headers pass through. Returns InvalidArgument if external auth has not
- * been registered. */
+ * holds at most 1024 source tokens and evicts the oldest when full, so an evicted
+ * source may be exchanged again sooner. Other headers pass through. Returns
+ * InvalidArgument if external auth has not been registered. Calling
+ * kernel_session_config_set_auth_external or
+ * kernel_session_config_set_auth_external_with_context again replaces the
+ * registration and turns federation off; call this setter again afterwards. */
 KernelStatusCode kernel_session_config_set_auth_external_federation(
     KernelSessionConfig* config, const char* identity_federation_client_id);
 KernelStatusCode kernel_auth_headers_add(KernelAuthHeaders* headers, const char* name,
@@ -891,19 +895,17 @@ KernelStatusCode kernel_statement_set_query_tags(kernel_statement_t* stmt,
                                                  const char* query_tags);
 
 /*
- * Set the Volume transfer options for later executions of `stmt`. With them,
+ * Set the local directories Volume transfers of `stmt` may use. With them,
  * executing a Volume PUT, GET or REMOVE also runs its file transfer, and the
  * execution fails if the transfer does. `allowed_paths_json`: JSON array of
  * local directories a transfer may use; the local path, with symlinks
- * resolved, must be inside one of them. NULL clears the options, so a Volume
- * statement returns its instruction row without transferring.
- * `remove_not_found_is_success`: report success when REMOVE targets a missing
- * object. The options survive kernel_statement_set_sql. This API takes no upload
- * bytes, so `PUT '__input_stream__'` fails.
+ * resolved, must be inside one of them. NULL clears them, so a Volume
+ * statement returns its instruction row without transferring. The setting
+ * survives kernel_statement_set_sql. This API takes no upload bytes, so
+ * `PUT '__input_stream__'` fails.
  */
-KernelStatusCode kernel_statement_set_volume_options(kernel_statement_t* stmt,
-                                                     const char* allowed_paths_json,
-                                                     bool remove_not_found_is_success);
+KernelStatusCode kernel_statement_set_volume_allowed_paths(kernel_statement_t* stmt,
+                                                           const char* allowed_paths_json);
 
 /*
  * Wait-for-result execution without an overall client polling deadline.
