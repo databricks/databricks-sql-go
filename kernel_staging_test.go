@@ -132,6 +132,7 @@ func TestKernelVolumeStatements(t *testing.T) {
 		content, err := fs.ReadFile(os.DirFS(directory), "download.bin")
 		require.NoError(t, err)
 		require.Equal(t, "downloaded", string(content))
+		require.EqualValues(t, 1, s.storageRequests.Load())
 	})
 
 	t.Run("ExecContext without the staging context fails", func(t *testing.T) {
