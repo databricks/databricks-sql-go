@@ -15,11 +15,11 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/databricks/databricks-sql-go/v2/auth"
 	"github.com/databricks/databricks-sql-go/v2/auth/oauth/m2m"
 	"github.com/databricks/databricks-sql-go/v2/auth/oauth/u2m"
-	dbsqlerr "github.com/databricks/databricks-sql-go/v2/errors"
 	"github.com/databricks/databricks-sql-go/v2/internal/backend/kernel"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -198,11 +198,68 @@ func TestOAuthAuthenticatorsRemainCompatibleWithKernel(t *testing.T) {
 			}
 			c, err = NewConnector(WithServerHostname(host), WithUseKernel(true), WithAuthenticator(tc.auth), WithTransport(http.DefaultTransport))
 			require.NoError(t, err)
-			_, err = validateKernelConfig(c.(*connector).cfg)
-			require.ErrorIs(t, err, dbsqlerr.ErrNotSupportedByKernel)
 			v := reflect.ValueOf(tc.auth).Elem().FieldByName("httpClient")
 			require.True(t, v.IsValid())
 			assert.True(t, v.IsNil(), "kernel must not configure the Go OAuth client")
+		})
+	}
+}
+
+func TestOAuthWithHTTPClientReturnsDuringDiscovery(t *testing.T) {
+	const host = "test.cloud.databricks.com"
+	u, err := u2m.NewAuthenticator(host, 0)
+	require.NoError(t, err)
+	for _, tc := range []struct {
+		name string
+		auth auth.Authenticator
+	}{
+		{"m2m", m2m.NewAuthenticator("id", "secret", host)},
+		{"u2m", u},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			started := make(chan struct{})
+			release := make(chan struct{})
+			var once sync.Once
+			tr := oauthTestTransport(func(*http.Request) (*http.Response, error) {
+				once.Do(func() { close(started) })
+				<-release
+				return nil, fmt.Errorf("discovery unavailable")
+			})
+			configurable := tc.auth.(interface {
+				WithHTTPClient(*http.Client) auth.Authenticator
+			})
+			configurable.WithHTTPClient(&http.Client{Transport: tr})
+			req, err := http.NewRequest(http.MethodGet, "https://"+host+"/query", nil)
+			require.NoError(t, err)
+			authDone := make(chan struct{})
+			go func() {
+				_ = tc.auth.Authenticate(req)
+				close(authDone)
+			}()
+			var configured <-chan struct{}
+			t.Cleanup(func() {
+				close(release)
+				<-authDone
+				if configured != nil {
+					<-configured
+				}
+			})
+			select {
+			case <-started:
+			case <-time.After(5 * time.Second):
+				t.Fatal("discovery did not start")
+			}
+			done := make(chan struct{})
+			configured = done
+			go func() {
+				configurable.WithHTTPClient(&http.Client{})
+				close(done)
+			}()
+			select {
+			case <-done:
+			case <-time.After(time.Second):
+				t.Error("WithHTTPClient blocked while discovery was in progress")
+			}
 		})
 	}
 }

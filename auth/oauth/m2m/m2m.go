@@ -44,11 +44,13 @@ type authClient struct {
 }
 
 // WithHTTPClient configures a shared authenticator before its first discovery.
-// The first client wins, including when discovery has already started without one.
+// The first client wins; calls while authentication or configuration is active are ignored.
 func (c *authClient) WithHTTPClient(client *http.Client) auth.Authenticator {
-	c.mx.Lock()
+	if client == nil || !c.mx.TryLock() {
+		return c
+	}
 	defer c.mx.Unlock()
-	if client != nil && c.httpClient == nil && !c.discoveryStarted {
+	if c.httpClient == nil && !c.discoveryStarted {
 		c.httpClient = client
 	}
 	return c
@@ -83,17 +85,17 @@ func (c *authClient) Authenticate(r *http.Request) error {
 	}
 
 	c.discoveryStarted = true
-	ctx := context.Background()
+	discoveryCtx := context.Background()
 	if c.httpClient != nil {
-		ctx = context.WithValue(ctx, oauth2.HTTPClient, c.httpClient)
+		discoveryCtx = context.WithValue(discoveryCtx, oauth2.HTTPClient, c.httpClient)
 	}
-	ctx = withTokenRequestTimeout(ctx)
-	config, err := getConfig(ctx, c.hostName, c.clientID, c.clientSecret, c.scopes)
+	config, err := getConfig(discoveryCtx, c.hostName, c.clientID, c.clientSecret, c.scopes)
 	if err != nil {
 		return fmt.Errorf("unable to generate clientCredentials.Config: %w", err)
 	}
 
 	// The token source keeps ctx, so refreshes are bounded too.
+	ctx := withTokenRequestTimeout(discoveryCtx)
 	c.tokenSource = config.TokenSource(ctx)
 	token, err := c.tokenSource.Token()
 	if err != nil {

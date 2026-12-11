@@ -2,10 +2,12 @@ package m2m
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -199,6 +201,78 @@ func TestWithTokenRequestTimeout(t *testing.T) {
 		c := clientOn(withTokenRequestTimeout(context.WithValue(context.Background(), oauth2.HTTPClient, base)))
 		assert.Equal(t, 5*time.Second, c.Timeout)
 	})
+}
+
+func TestAuthenticateDiscoveryContextClient(t *testing.T) {
+	original := getConfig
+	t.Cleanup(func() { getConfig = original })
+
+	client := &http.Client{}
+	for _, tc := range []struct {
+		name   string
+		client *http.Client
+	}{
+		{name: "default"},
+		{name: "supplied", client: client},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var discoveryClient any
+			getConfig = func(ctx context.Context, _, _, _ string, _ []string) (clientcredentials.Config, error) {
+				discoveryClient = ctx.Value(oauth2.HTTPClient)
+				return clientcredentials.Config{}, errors.New("stop after discovery")
+			}
+			authr := NewAuthenticator("id", "secret", "test.cloud.databricks.com").(*authClient)
+			if tc.client != nil {
+				authr.WithHTTPClient(tc.client)
+			}
+			err := authr.Authenticate(newRequest(t))
+			require.ErrorContains(t, err, "stop after discovery")
+			if tc.client == nil {
+				assert.Nil(t, discoveryClient, "default discovery must not receive a caller HTTP client")
+			} else {
+				assert.Same(t, tc.client, discoveryClient)
+			}
+		})
+	}
+}
+
+type tokenTestTransport func(*http.Request) (*http.Response, error)
+
+func (f tokenTestTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestAuthenticateTokenUsesSuppliedClientAndTimeout(t *testing.T) {
+	original := getConfig
+	t.Cleanup(func() { getConfig = original })
+	getConfig = func(_ context.Context, _, clientID, clientSecret string, scopes []string) (clientcredentials.Config, error) {
+		return clientcredentials.Config{ClientID: clientID, ClientSecret: clientSecret, TokenURL: "https://example.com/token", Scopes: scopes}, nil
+	}
+
+	var remaining time.Duration
+	var hasDeadline bool
+	var calls int
+	transport := tokenTestTransport(func(r *http.Request) (*http.Response, error) {
+		calls++
+		deadline, ok := r.Context().Deadline()
+		hasDeadline = ok
+		remaining = time.Until(deadline)
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": {"application/json"}},
+			Body:       io.NopCloser(strings.NewReader(`{"access_token":"tok","token_type":"Bearer","expires_in":3600}`)),
+			Request:    r,
+		}, nil
+	})
+	client := &http.Client{Transport: transport, Timeout: 5 * time.Minute}
+	authr := NewAuthenticator("id", "secret", "test.cloud.databricks.com").(*authClient)
+	authr.WithHTTPClient(client)
+	req := newRequest(t)
+	require.NoError(t, authr.Authenticate(req))
+	assert.Equal(t, "Bearer tok", req.Header.Get("Authorization"))
+	assert.Equal(t, 1, calls)
+	require.True(t, hasDeadline, "token request must have a deadline")
+	assert.Positive(t, remaining)
+	assert.LessOrEqual(t, remaining, tokenRequestTimeout)
+	assert.Equal(t, 5*time.Minute, client.Timeout, "supplied client must not be mutated")
 }
 
 func TestWithHTTPClientPreservesExistingM2MState(t *testing.T) {

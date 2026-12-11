@@ -80,11 +80,13 @@ type u2mAuthenticator struct {
 }
 
 // WithHTTPClient configures a shared authenticator before its first discovery.
-// The first client wins, including when discovery has already started without one.
+// The first client wins; calls while authentication or configuration is active are ignored.
 func (c *u2mAuthenticator) WithHTTPClient(client *http.Client) auth.Authenticator {
-	c.mx.Lock()
+	if client == nil || !c.mx.TryLock() {
+		return c
+	}
 	defer c.mx.Unlock()
-	if client != nil && c.httpClient == nil && !c.discoveryStarted {
+	if c.httpClient == nil && !c.discoveryStarted {
 		c.httpClient = client
 	}
 	return c
