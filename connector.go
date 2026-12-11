@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/databricks/databricks-sql-go/v2/auth"
@@ -54,13 +55,6 @@ type connector struct {
 func shouldSkipDriverTelemetry(be backend.Backend) bool {
 	_, isThrift := be.(*thrift.Backend)
 	return !isThrift
-}
-
-// federatedTokenAuthenticator preserves the base provider for the kernel.
-type federatedTokenAuthenticator struct {
-	auth.Authenticator
-	provider tokenprovider.TokenProvider
-	clientID string
 }
 
 // Connect returns a connection to the Databricks database from a connection pool.
@@ -635,11 +629,9 @@ func WithFederatedTokenProvider(baseProvider tokenprovider.TokenProvider) ConnOp
 	return func(c *config.Config) {
 		if baseProvider != nil {
 			// Wrap with federation provider that auto-detects need for token exchange
-			federationProvider := tokenprovider.NewFederationProvider(baseProvider, c.Host)
-			c.Authenticator = &federatedTokenAuthenticator{
-				Authenticator: tokenprovider.NewAuthenticator(federationProvider),
-				provider:      baseProvider,
-			}
+			c.Authenticator = newFederatedAuthenticator(c, baseProvider, "", func(host string) auth.Authenticator {
+				return tokenprovider.NewAuthenticator(tokenprovider.NewFederationProvider(baseProvider, host))
+			})
 		}
 	}
 }
@@ -649,14 +641,34 @@ func WithFederatedTokenProviderAndClientID(baseProvider tokenprovider.TokenProvi
 	return func(c *config.Config) {
 		if baseProvider != nil {
 			// Wrap with federation provider for SP-wide federation
-			federationProvider := tokenprovider.NewFederationProviderWithClientID(baseProvider, c.Host, clientID)
-			c.Authenticator = &federatedTokenAuthenticator{
-				Authenticator: tokenprovider.NewAuthenticator(federationProvider),
-				provider:      baseProvider,
-				clientID:      clientID,
-			}
+			c.Authenticator = newFederatedAuthenticator(c, baseProvider, clientID, func(host string) auth.Authenticator {
+				return tokenprovider.NewAuthenticator(tokenprovider.NewFederationProviderWithClientID(baseProvider, host, clientID))
+			})
 		}
 	}
+}
+
+// federatedAuthenticator builds its federation wrapper on the first Authenticate
+// call. Options run in order, so WithServerHostname may come after a federation
+// option; reading the host when the option runs would exchange tokens against an
+// empty host and silently fall back to the raw token.
+type federatedAuthenticator struct {
+	cfg      *config.Config
+	base     tokenprovider.TokenProvider
+	clientID string
+	build    func(host string) auth.Authenticator
+	once     sync.Once
+	inner    auth.Authenticator
+}
+
+func newFederatedAuthenticator(cfg *config.Config, base tokenprovider.TokenProvider, clientID string, build func(host string) auth.Authenticator) auth.Authenticator {
+	return &federatedAuthenticator{cfg: cfg, base: base, clientID: clientID, build: build}
+}
+
+// Authenticate implements auth.Authenticator.
+func (a *federatedAuthenticator) Authenticate(r *http.Request) error {
+	a.once.Do(func() { a.inner = a.build(a.cfg.Host) })
+	return a.inner.Authenticate(r)
 }
 
 // ─── Experimental kernel-only options ─────────────────────────────────────────

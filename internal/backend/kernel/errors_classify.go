@@ -1,9 +1,11 @@
 package kernel
 
 import (
+	"database/sql/driver"
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 
 	dbsqlerr "github.com/databricks/databricks-sql-go/v2/errors"
 	dbsqlerrint "github.com/databricks/databricks-sql-go/v2/internal/errors"
@@ -133,10 +135,14 @@ func isBadConnection(code int) bool {
 
 // isSessionFatal reports whether the connection must be evicted. Missing or
 // invalid session handles are fatal; other missing resources or invalid
-// arguments leave the session usable.
+// arguments leave the session usable. A custom credentials provider failure is
+// not fatal: it is raised locally before the request is sent, so the server
+// session is intact and only that operation fails, as on Thrift.
 func isSessionFatal(ke *KernelError) bool {
 	switch ke.Code {
-	case statusUnauthenticated, statusUnavailable, statusNetworkError:
+	case statusUnauthenticated:
+		return !isLocalProviderFailure(ke)
+	case statusUnavailable, statusNetworkError:
 		return true
 	case statusNotFound:
 		return strings.Contains(strings.ToLower(ke.Message), "session does not exist")
@@ -145,6 +151,87 @@ func isSessionFatal(ke *KernelError) bool {
 	default:
 		return false
 	}
+}
+
+// isLocalProviderFailure reports whether the kernel's custom provider bridge
+// failed before receiving an HTTP response. The text match depends on the kernel's
+// "Custom credentials provider failed: ...", "Custom credentials provider returned
+// an invalid header name ...", and "Custom credentials provider returned an invalid
+// value for header ..." messages (src/auth/external.rs). The exact failed-message
+// format is also used by wrapProviderFailure. TestKernelCustomProviderFailureKeepsPooledSession
+// guards the eviction coupling when the kernel pin changes.
+func isLocalProviderFailure(ke *KernelError) bool {
+	return ke.HTTPStatus == 0 && strings.Contains(strings.ToLower(ke.Message), "custom credentials provider")
+}
+
+type providerFailure struct{ kernel, provider error }
+
+func (e *providerFailure) Error() string { return e.kernel.Error() }
+func (e *providerFailure) Unwrap() []error {
+	return []error{e.kernel, &providerCause{e.provider}}
+}
+
+// A provider must not trigger database/sql's automatic statement replay by
+// returning or wrapping ErrBadConn. Preserve its other Is/As identities.
+type providerCause struct{ err error }
+
+func (e *providerCause) Error() string { return e.err.Error() }
+func (e *providerCause) Is(target error) bool {
+	return target != driver.ErrBadConn && errors.Is(e.err, target)
+}
+func (e *providerCause) As(target any) bool { return errors.As(e.err, target) }
+
+// wrapProviderFailure restores the original error only for the exact callback
+// failure message emitted by the kernel. The message is the only link between the
+// two: the C callback carries a call-context ID but the kernel does not return it,
+// so two failures with identical text can attach to each other's kernel errors.
+func wrapProviderFailure(err, providerErr error) error {
+	var ke *KernelError
+	if providerErr == nil || !errors.As(err, &ke) || ke.Code != statusUnauthenticated || !isLocalProviderFailure(ke) {
+		return err
+	}
+	const prefix = "Custom credentials provider failed: "
+	message := providerErr.Error()
+	if message == "" || ke.Message != prefix+message {
+		return err
+	}
+	return &providerFailure{kernel: err, provider: providerErr}
+}
+
+// maxRecordedProviderFailures bounds providerFailureLog. Entries are removed when a
+// kernel error claims them, so the cap only applies when failures go unreported.
+const maxRecordedProviderFailures = 16
+
+// providerFailureLog keeps authenticator failures until the kernel error that
+// reports them is handled. Several calls can fail at once, so a single slot would
+// let a later failure hide an earlier one.
+type providerFailureLog struct {
+	mu       sync.Mutex
+	failures []error // oldest first
+}
+
+func (l *providerFailureLog) record(err error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.failures = append(l.failures, err)
+	if len(l.failures) > maxRecordedProviderFailures {
+		l.failures = l.failures[1:]
+	}
+}
+
+// wrap attaches the newest recorded failure that err reports and removes it, so
+// one failure explains only one kernel error.
+func (l *providerFailureLog) wrap(err error) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for i := len(l.failures) - 1; i >= 0; i-- {
+		wrapped := wrapProviderFailure(err, l.failures[i])
+		if _, ok := wrapped.(*providerFailure); ok {
+			l.failures = append(l.failures[:i], l.failures[i+1:]...)
+			return wrapped
+		}
+	}
+	return err
 }
 
 // isUserFault reports whether a status code is a user/query fault (a bad SQL

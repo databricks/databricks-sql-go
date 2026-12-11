@@ -297,7 +297,8 @@ groups. Telemetry parameters are covered under [Telemetry](#telemetry).
 | Personal access token (PAT) | `token:<t>@…`, or `accessToken=` / `authType=Pat` | `WithAccessToken` | Both |
 | OAuth machine-to-machine (M2M) | `clientID=`+`clientSecret=` / `authType=OauthM2M` | `WithClientCredentials` | Both |
 | OAuth user-to-machine (U2M) | `authType=OauthU2M` | `WithAuthenticator` (u2m) | Both |
-| Custom / external / static token provider | — | `WithTokenProvider`, `WithExternalToken`, `WithStaticToken` | Thrift only |
+| Custom / external / static token provider | — | `WithTokenProvider`, `WithExternalToken`, `WithStaticToken` | Both |
+| Custom authenticator | — | `WithAuthenticator(custom)` | Both |
 | Federated token provider | — | `WithFederatedTokenProvider*` | Both |
 
 **PAT** (default): supply `token:<pat>@…` in the DSN, or `WithAccessToken`.
@@ -322,13 +323,12 @@ M2M requests the `all-apis` scope by default. For a secret limited to other scop
 
 Notes for the SEA/kernel backend:
 
-- The kernel snapshots one `WithFederatedTokenProvider*` token during setup;
-  `AndClientID` also forwards the SP-wide client ID. Expired tokens require a new connection.
+- Custom authenticators and token providers run on every kernel request to the workspace, as on
+  Thrift. For federated providers, the base provider runs per request and the kernel performs and
+  caches the token exchange; see [CONNECTION_PARAMETERS.md](CONNECTION_PARAMETERS.md#authentication).
 - **U2M** is interactive: on a cache miss, connecting launches the browser and a
   connect-context **deadline is not honored** during the login window. U2M scopes are at
   parity with Thrift. Use PAT or M2M for headless/deadline-bound connects.
-- Custom token-provider / external / static authenticators are **Thrift
-  only**.
 - OAuth token caching/refresh is owned by the kernel on the kernel path (no driver
   config).
 

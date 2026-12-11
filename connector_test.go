@@ -55,6 +55,43 @@ func TestFederatedTokenAuthenticatorPreservesThriftTokenExchange(t *testing.T) {
 	assert.Equal(t, subjectToken, exchange.subjectToken)
 }
 
+func TestFederatedTokenProviderUsesHostSetByAnyOption(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"access_token":"exchanged-token","token_type":"Bearer","expires_in":3600}`))
+	}))
+	defer server.Close()
+
+	subjectToken, err := jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.MapClaims{
+		"iss": "https://external.example.com/",
+	}).SignedString([]byte("test-key"))
+	require.NoError(t, err)
+
+	setHost := func(c *config.Config) { c.Host = server.URL }
+	federated := map[string]ConnOption{
+		"WithFederatedTokenProvider": WithFederatedTokenProvider(tokenprovider.NewStaticTokenProvider(subjectToken)),
+		"WithFederatedTokenProviderAndClientID": WithFederatedTokenProviderAndClientID(
+			tokenprovider.NewStaticTokenProvider(subjectToken), "federation-client"),
+	}
+	for name, fed := range federated {
+		for order, options := range map[string][]ConnOption{
+			"host set after federation":  {fed, setHost},
+			"host set before federation": {setHost, fed},
+		} {
+			t.Run(name+" "+order, func(t *testing.T) {
+				cfg := config.WithDefaults()
+				for _, opt := range options {
+					opt(cfg)
+				}
+				req, err := http.NewRequest(http.MethodGet, "https://example.com", nil)
+				require.NoError(t, err)
+				require.NoError(t, cfg.Authenticator.Authenticate(req))
+				assert.Equal(t, "Bearer exchanged-token", req.Header.Get("Authorization"))
+			})
+		}
+	}
+}
+
 func TestWithClientQueryTimeout(t *testing.T) {
 	t.Run("omitted remains distinguishable from explicit zero", func(t *testing.T) {
 		con, err := NewConnector(WithUseKernel(true))

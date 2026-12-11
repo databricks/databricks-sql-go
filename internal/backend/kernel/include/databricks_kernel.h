@@ -325,6 +325,17 @@ KernelStatusCode kernel_session_config_set_auth_azure_sp(KernelSessionConfig* co
                                                          const char* azure_tenant_id,
                                                          const char* azure_workspace_resource_id);
 
+/* Set an opaque ID for kernel calls on this OS thread that can authenticate or
+ * start result work, including kernel_result_stream_try_next_batch; it persists
+ * until changed. Only callbacks registered with
+ * kernel_session_config_set_auth_external_with_context receive the ID.
+ * Zero means no caller. Set the ID, perform the call and reset to
+ * zero on the same OS thread; runtimes that migrate callers (such as Go) must
+ * pin the thread or perform all three steps in one native call. IDs must not
+ * be reused while callbacks can still be pending: a callback may outlive a
+ * timed-out call. */
+void kernel_set_call_context(uint64_t id);
+
 /* Host credentials callback. The kernel calls `callback` once per
  * authenticated request (retries included, no kernel cache). The callback adds
  * headers with kernel_auth_headers_add (usually `Authorization` plus any extra
@@ -338,9 +349,24 @@ KernelStatusCode kernel_session_config_set_auth_azure_sp(KernelSessionConfig* co
  * per-request x-databricks-metadata-operation-type,
  * x-databricks-sea-can-run-fully-sync and
  * x-databricks-require-thrift-native-metadata are ignored. The
- * kernel's token-federation exchange does not run for this mode, and
- * set_identity_federation_client_id does not apply to it.
+ * kernel's token-federation exchange does not run unless explicitly enabled by
+ * kernel_session_config_set_auth_external_federation. The separate
+ * set_identity_federation_client_id setter does not apply to external auth.
  *
+ * The context-aware callback receives the call's context ID, or zero for calls
+ * without an ID, kernel-owned closes, cleanup and other background work.
+ * kernel_session_close and kernel_executed_async_statement_close keep the
+ * caller's ID. The automatic close after a drain carries the ID of the call
+ * that reached the end of the stream. kernel_executed_statement_close_wait sends
+ * the DELETE with the caller's ID, or waits for that automatic close, and returns
+ * after the DELETE completes. If it fails, freeing the handle retries the close
+ * once in the background with ID zero. kernel_executed_statement_close on a
+ * statement that was not drained, and the drop fallback, use zero. Result-stream
+ * work the kernel spawns
+ * (prefetch, link fetch and refresh) carries the ID active when it was spawned,
+ * and may outlive the call or the stream. Keep IDs registered for the life of
+ * a result stream and handle expired IDs safely, including after stream close
+ * or a timed-out call.
  * The callback runs on kernel threads, possibly concurrently, and must not call
  * kernel entry points other than kernel_auth_headers_*. `release` (may be NULL)
  * is called exactly once with `user_data` when the kernel no longer needs it:
@@ -348,11 +374,30 @@ KernelStatusCode kernel_session_config_set_auth_azure_sp(KernelSessionConfig* co
  * opening, or when a later set_auth_* call replaces this one. */
 typedef struct KernelAuthHeaders KernelAuthHeaders;
 typedef int32_t (*KernelAuthHeadersCallback)(void* user_data, KernelAuthHeaders* headers);
+typedef int32_t (*KernelAuthHeadersContextCallback)(void* user_data, uint64_t call_context,
+                                                     KernelAuthHeaders* headers);
 typedef void (*KernelAuthReleaseCallback)(void* user_data);
 KernelStatusCode kernel_session_config_set_auth_external(KernelSessionConfig* config,
                                                          KernelAuthHeadersCallback callback,
                                                          KernelAuthReleaseCallback release,
                                                          void* user_data);
+KernelStatusCode kernel_session_config_set_auth_external_with_context(
+    KernelSessionConfig* config, KernelAuthHeadersContextCallback callback,
+    KernelAuthReleaseCallback release, void* user_data);
+/* Enable native JWT-bearer federation for a previously registered external
+ * callback. The optional client ID selects SP-wide federation; NULL or empty
+ * selects account-wide federation. Foreign bearer JWTs are exchanged through
+ * the session HTTP client; successes are cached until 40 seconds before expiry,
+ * and failures use the original token for up to 60 seconds. An exchanged token
+ * with a lifetime of 40 seconds or less is used once but not reused. The cache
+ * holds at most 1024 source tokens and evicts the oldest when full, so an evicted
+ * source may be exchanged again sooner. Other headers pass through. Returns
+ * InvalidArgument if external auth has not been registered. Calling
+ * kernel_session_config_set_auth_external or
+ * kernel_session_config_set_auth_external_with_context again replaces the
+ * registration and turns federation off; call this setter again afterwards. */
+KernelStatusCode kernel_session_config_set_auth_external_federation(
+    KernelSessionConfig* config, const char* identity_federation_client_id);
 KernelStatusCode kernel_auth_headers_add(KernelAuthHeaders* headers, const char* name,
                                          const char* value);
 KernelStatusCode kernel_auth_headers_set_error(KernelAuthHeaders* headers, const char* message);
@@ -850,19 +895,17 @@ KernelStatusCode kernel_statement_set_query_tags(kernel_statement_t* stmt,
                                                  const char* query_tags);
 
 /*
- * Set the Volume transfer options for later executions of `stmt`. With them,
+ * Set the local directories Volume transfers of `stmt` may use. With them,
  * executing a Volume PUT, GET or REMOVE also runs its file transfer, and the
  * execution fails if the transfer does. `allowed_paths_json`: JSON array of
  * local directories a transfer may use; the local path, with symlinks
- * resolved, must be inside one of them. NULL clears the options, so a Volume
- * statement returns its instruction row without transferring.
- * `remove_not_found_is_success`: report success when REMOVE targets a missing
- * object. The options survive kernel_statement_set_sql. This API takes no upload
- * bytes, so `PUT '__input_stream__'` fails.
+ * resolved, must be inside one of them. NULL clears them, so a Volume
+ * statement returns its instruction row without transferring. The setting
+ * survives kernel_statement_set_sql. This API takes no upload bytes, so
+ * `PUT '__input_stream__'` fails.
  */
-KernelStatusCode kernel_statement_set_volume_options(kernel_statement_t* stmt,
-                                                     const char* allowed_paths_json,
-                                                     bool remove_not_found_is_success);
+KernelStatusCode kernel_statement_set_volume_allowed_paths(kernel_statement_t* stmt,
+                                                           const char* allowed_paths_json);
 
 /*
  * Wait-for-result execution without an overall client polling deadline.
@@ -1037,6 +1080,12 @@ KernelStatusCode kernel_executed_statement_is_volume_operation(
 const char* kernel_executed_statement_query_id(const kernel_executed_statement_t* exec);
 
 KernelStatusCode kernel_executed_statement_close(kernel_executed_statement_t* exec);
+/* Wait for the server-side close and free exec, even on failure. If the parent
+ * invalidated an undrained handle, returns InvalidStatementHandle instead of
+ * claiming that its detached cleanup has completed. If an automatic close
+ * fails after the handle is dropped without waiting, it is logged but not
+ * retried. */
+KernelStatusCode kernel_executed_statement_close_wait(kernel_executed_statement_t* exec);
 
 /* ─── Executed statement (caller-driven async) ─────────────────── */
 
