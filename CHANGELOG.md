@@ -5,6 +5,7 @@
 - **Behavior change:** The kernel backend now calls custom authenticators and token providers on workspace requests, including after automatic Reyden recovery. Federated tokens refresh and are exchanged using the kernel's TLS and proxy settings.
 - **Behavior change:** On Thrift, configuring `WithFederatedTokenProvider` before `WithServerHostname` now exchanges eligible tokens against the configured host instead of attempting an empty host and falling back to the raw token.
 - **Behavior change:** On the kernel backend, `Rows.Close` now waits for the server to close the statement and returns any close error, as on Thrift.
+- Support Volume PUT, GET and REMOVE on the kernel backend. With the staging context, the kernel transfers the file during execution, and local paths, with symlinks resolved, must be within the staging folders. Requires the kernel bindings from a kernel release that includes databricks/databricks-sql-kernel#552.
 
 ## v2.1.0 (2026-12-09)
 
