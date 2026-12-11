@@ -28,6 +28,7 @@ func TestKernelE2EVolumePutGetRemove(t *testing.T) {
 
 	_, err := db.ExecContext(ctx, fmt.Sprintf("PUT '%s' INTO '%s' OVERWRITE", filepath.Join(directory, "source.csv"), object))
 	require.NoError(t, err)
+	t.Cleanup(func() { _, _ = db.ExecContext(ctx, fmt.Sprintf("REMOVE '%s'", object)) })
 	_, err = db.ExecContext(ctx, fmt.Sprintf("GET '%s' TO '%s'", object, filepath.Join(directory, "target.csv")))
 	require.NoError(t, err)
 	content, err := fs.ReadFile(os.DirFS(directory), "target.csv")
