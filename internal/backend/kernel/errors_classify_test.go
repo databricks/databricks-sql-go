@@ -50,6 +50,14 @@ func TestIsSessionFatal(t *testing.T) {
 			t.Errorf("code %d should not be session-fatal", code)
 		}
 	}
+	for _, ke := range []*KernelError{
+		{Code: statusUnauthenticated, ErrorCode: "VOLUME_STORAGE_HTTP_ERROR"},
+		{Code: statusNetworkError, ErrorCode: "VOLUME_STORAGE_NETWORK_ERROR"},
+	} {
+		if isSessionFatal(ke) {
+			t.Errorf("Volume storage error %s should not be session-fatal", ke.ErrorCode)
+		}
+	}
 }
 
 func expiredSessionError() *KernelError {
