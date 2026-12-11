@@ -35,8 +35,25 @@ type authClient struct {
 	clientSecret string
 	hostName     string
 	scopes       []string
-	tokenSource  oauth2.TokenSource
-	mx           sync.Mutex
+	// httpClient is the caller-configured client for discovery and token requests;
+	// nil keeps the default client.
+	httpClient       *http.Client
+	discoveryStarted bool
+	tokenSource      oauth2.TokenSource
+	mx               sync.Mutex
+}
+
+// WithHTTPClient configures a shared authenticator before its first discovery.
+// The first client wins; calls while authentication or configuration is active are ignored.
+func (c *authClient) WithHTTPClient(client *http.Client) auth.Authenticator {
+	if client == nil || !c.mx.TryLock() {
+		return c
+	}
+	defer c.mx.Unlock()
+	if c.httpClient == nil && !c.discoveryStarted {
+		c.httpClient = client
+	}
+	return c
 }
 
 // M2MCredentials exposes the raw client-credentials so the SEA-via-kernel backend
@@ -67,13 +84,18 @@ func (c *authClient) Authenticate(r *http.Request) error {
 		return nil
 	}
 
-	ctx := withTokenRequestTimeout(context.Background())
-	config, err := getConfig(ctx, c.hostName, c.clientID, c.clientSecret, c.scopes)
+	c.discoveryStarted = true
+	discoveryCtx := context.Background()
+	if c.httpClient != nil {
+		discoveryCtx = context.WithValue(discoveryCtx, oauth2.HTTPClient, c.httpClient)
+	}
+	config, err := getConfig(discoveryCtx, c.hostName, c.clientID, c.clientSecret, c.scopes)
 	if err != nil {
 		return fmt.Errorf("unable to generate clientCredentials.Config: %w", err)
 	}
 
 	// The token source keeps ctx, so refreshes are bounded too.
+	ctx := withTokenRequestTimeout(discoveryCtx)
 	c.tokenSource = config.TokenSource(ctx)
 	token, err := c.tokenSource.Token()
 	if err != nil {

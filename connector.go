@@ -188,9 +188,25 @@ func NewConnector(options ...ConnOption) (driver.Connector, error) {
 			"add WithUseKernel(true) or remove it", dbsqlerr.ErrRequiresKernelBackend)
 	}
 
+	injectOAuthHTTPClient(cfg)
 	client := client.RetryableClient(cfg)
 
 	return &connector{cfg: cfg, client: client}, nil
+}
+
+// injectOAuthHTTPClient applies an explicitly supplied transport to OAuth traffic.
+// A shared authenticator retains the first transport configured before discovery.
+// The kernel rejects custom transports and uses its own OAuth implementation.
+func injectOAuthHTTPClient(cfg *config.Config) {
+	if cfg.Transport == nil || cfg.UseKernel {
+		return
+	}
+	configurable, ok := cfg.Authenticator.(interface {
+		WithHTTPClient(*http.Client) auth.Authenticator
+	})
+	if ok {
+		cfg.Authenticator = configurable.WithHTTPClient(&http.Client{Transport: cfg.Transport})
+	}
 }
 
 // clusterPathOrgIDPattern matches the workspace ID inside an all-purpose-compute

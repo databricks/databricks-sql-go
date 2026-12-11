@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Fix OAuth discovery (workspace metadata and OIDC) and the U2M code exchange and token refreshes on the Thrift backend to use the connector's `WithTransport` setting, avoiding failures with `x509: certificate signed by unknown authority` (databricks/databricks-sql-go#620).
+  - **Behavior change:** On the Thrift backend, with `WithTransport`, OAuth traffic now uses that transport. Without it, OAuth uses the default HTTP client. A shared authenticator keeps the first transport configured before discovery; if discovery already started with the default client, it keeps using the default client.
+  - **Behavior change:** `u2m.NewAuthenticator` no longer contacts the host. Discovery errors surface on the first `Authenticate` call, not from `NewAuthenticator`.
+
 ## v2.1.0 (2026-12-09)
 
 ### Driver changes

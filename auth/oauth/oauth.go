@@ -55,11 +55,7 @@ func GetEndpoint(ctx context.Context, hostName string) (oauth2.Endpoint, error) 
 	// For normal workspace hosts this resolves to https://<host>/oidc, identical to
 	// the previous behavior.
 	//
-	// NOTE: this client uses the default transport, matching the existing
-	// oidc.NewProvider discovery below. A connector-supplied transport / TLS config
-	// (WithTransport, WithSkipTLSHostVerify) is not yet threaded into the OAuth
-	// endpoint-resolution path; that is a pre-existing limitation, tracked separately.
-	client := &http.Client{Timeout: hostConfigTimeout}
+	client := discoveryClient(ctx)
 	issuerURL := resolveOIDCIssuer(ctx, client, hostName)
 	ctx = oidc.ClientContext(ctx, client)
 	ctx = oidc.InsecureIssuerURLContext(ctx, issuerURL)
@@ -71,6 +67,22 @@ func GetEndpoint(ctx context.Context, hostName string) (oauth2.Endpoint, error) 
 	endpoint := provider.Endpoint()
 
 	return endpoint, err
+}
+
+// discoveryClient returns the client for endpoint discovery. A caller-supplied
+// client in ctx (oauth2.HTTPClient) carries the connector's custom CA, proxy, or
+// transport, so it is used with the discovery timeout cap; otherwise discovery
+// keeps its default client.
+func discoveryClient(ctx context.Context) *http.Client {
+	supplied, ok := ctx.Value(oauth2.HTTPClient).(*http.Client)
+	if !ok || supplied == nil {
+		return &http.Client{Timeout: hostConfigTimeout}
+	}
+	client := *supplied
+	if client.Timeout <= 0 || client.Timeout > hostConfigTimeout {
+		client.Timeout = hostConfigTimeout
+	}
+	return &client
 }
 
 // hostMetadata is the subset of /.well-known/databricks-config we consume.
