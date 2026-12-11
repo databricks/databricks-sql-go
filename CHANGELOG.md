@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Driver changes
+
+- Support Volume PUT, GET and REMOVE on the kernel backend. With the staging context, the kernel transfers the file during execution, and local paths, with symlinks resolved, must be within the staging folders. Requires the kernel bindings from a kernel release that includes databricks/databricks-sql-kernel#552.
+
 ## v2.1.0 (2026-12-09)
 
 ### Driver changes

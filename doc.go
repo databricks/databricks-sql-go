@@ -229,13 +229,13 @@ RetryWaitMin / RetryWaitMax / RetryMax, including the disable form, forwarded to
 kernel's HTTP retry config); and the TLS, proxy, and session-conf (query tags,
 statement timeout, time zone) options. Federated token providers use one token snapshot
 during setup. Nothing is silently ignored: WithTimeout and token-provider / external /
-static authenticators are rejected at connect; staging (PUT/GET/REMOVE on a
-Unity Catalog volume) is rejected at execute. WithMaxRows is accepted but inert (the
+static authenticators are rejected at connect. WithMaxRows is accepted but inert (the
 kernel manages fetching below the C ABI).
 
 Kernel HTTP requests inherit the driver's ClientTimeout (900s by default). If
 that value is zero, the kernel uses its own 120s default; zero is neither
-unlimited nor an immediate timeout.
+unlimited nor an immediate timeout. For a Volume file transfer it is an idle limit
+rather than a total deadline.
 
 OAuth U2M is interactive: on a cache miss, connecting launches the system browser and
 blocks until login completes or the kernel's ~120s callback timeout expires. Because
@@ -380,6 +380,11 @@ The Go driver now supports staging operations. In order to use a staging operati
 After doing so, you can execute staging operations using this context using the exec context.
 
 	_, err1 := db.ExecContext(ctx, `PUT 'staging/file.csv' INTO '/Volumes/main/staging_test/e2etests/file.csv' OVERWRITE`)
+
+With the kernel backend, local paths, with symlinks resolved, must be within the
+staging folders, and a local file error matches the fs errors, such as
+fs.ErrNotExist, with errors.Is. Unlike Thrift, QueryContext with the staging
+context also transfers the file, and the instruction row stays readable.
 
 # Errors
 

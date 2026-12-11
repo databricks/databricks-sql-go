@@ -11,6 +11,7 @@ import "C"
 import (
 	"context"
 	"database/sql/driver"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"sync"
@@ -35,8 +36,9 @@ import (
 //     client-timeout path, let an in-flight cancel finish in the background so
 //     it cannot extend the client deadline
 //
-// Binds any query parameters (bindParams) before executing; staging statements
-// are rejected up front by Execute, so none reach here.
+// Binds any query parameters (bindParams) before executing. With staging paths on
+// ctx it also sets them as the statement's Volume directories, so the kernel runs
+// the file transfer of a Volume PUT, GET or REMOVE inside execute.
 func (k *KernelBackend) execute(ctx context.Context, req backend.ExecRequest) (backend.Operation, error) {
 	// Log the SQL length, not the text: query bodies can carry PII/secrets in
 	// WHERE/INSERT/SET, and this goes to stderr. Matches the driver's own
@@ -110,6 +112,21 @@ func (k *KernelBackend) execute(ctx context.Context, req backend.ExecRequest) (b
 				k.evictIfSessionFatal(err)
 				return &kernelOp{}, fmt.Errorf("kernel: set_query_tags: %w", toStatementError(err))
 			}
+		}
+	}
+
+	stagingPaths := driverctx.StagingPathsFromContext(ctx)
+	if len(stagingPaths) != 0 {
+		encoded, _ := json.Marshal(stagingPaths)
+		paths := newCStr(string(encoded))
+		err := call(func() C.KernelStatusCode {
+			return C.kernel_statement_set_volume_allowed_paths(stmt, paths.c)
+		})
+		paths.free()
+		if err != nil {
+			C.kernel_statement_close(stmt)
+			k.evictIfSessionFatal(err)
+			return &kernelOp{}, fmt.Errorf("kernel: set_volume_allowed_paths: %w", toStatementError(err))
 		}
 	}
 
@@ -197,7 +214,8 @@ func (k *KernelBackend) execute(ctx context.Context, req backend.ExecRequest) (b
 		}
 	})
 
-	op := &kernelOp{backend: k, stmt: stmt, location: k.cfg.Location, decimalAsFloat: k.cfg.DecimalAsFloat}
+	op := &kernelOp{backend: k, stmt: stmt, location: k.cfg.Location, decimalAsFloat: k.cfg.DecimalAsFloat,
+		volumeTransfer: len(stagingPaths) != 0}
 	if execErr != nil {
 		// A session-fatal status (expired token, dropped/unavailable session) means
 		// this conn is unusable: evict it so the pool doesn't hand it out again. This
@@ -344,6 +362,9 @@ type kernelOp struct {
 	// decimalAsFloat scans top-level DECIMAL to lossy float64 instead of exact
 	// string (from Config.DecimalAsFloat). Carried onto the rows.
 	decimalAsFloat bool
+	// volumeTransfer is set when the statement carried Volume directories, so the
+	// kernel already ran the transfer of a Volume statement.
+	volumeTransfer bool
 }
 
 var _ backend.Operation = (*kernelOp)(nil)
@@ -386,11 +407,19 @@ func (o *kernelOp) Results(ctx context.Context, callbacks *dbsqlrows.TelemetryCa
 	return newKernelRows(ctx, o, stream, callbacks)
 }
 
-// IsStaging reports whether this is a staging (PUT/GET/REMOVE) operation. Always
-// false on the kernel path: staging statements are rejected up front in
-// Execute (isStagingStatement), so no kernelOp is ever produced for one — there
-// is nothing for conn.execStagingOperation to act on here.
-func (o *kernelOp) IsStaging(ctx context.Context) (bool, error) { return false, nil }
+// IsStaging reports a Volume PUT, GET or REMOVE that ran without staging paths on
+// ctx, so no file moved; conn.execStagingOperation then reports the missing
+// staging context, as on Thrift.
+func (o *kernelOp) IsStaging(ctx context.Context) (bool, error) {
+	if o.exec == nil || o.volumeTransfer {
+		return false, nil
+	}
+	var marked C.bool
+	err := call(func() C.KernelStatusCode {
+		return C.kernel_executed_statement_is_volume_operation(o.exec, &marked)
+	})
+	return bool(marked), err
+}
 
 // Close best-effort closes the executed statement and its statement handle. It is
 // idempotent (a second call, or a call after Rows.Close already tore the

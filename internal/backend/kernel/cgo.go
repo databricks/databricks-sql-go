@@ -38,7 +38,9 @@ import "C"
 import (
 	"context"
 	"fmt"
+	"io/fs"
 	"runtime"
+	"syscall"
 	"unsafe"
 
 	"github.com/databricks/databricks-sql-go/v2/driverctx"
@@ -177,6 +179,15 @@ func lastError(code C.KernelStatusCode) *KernelError {
 	}
 	if e.query_id != nil {
 		ke.QueryID = C.GoString(e.query_id)
+	}
+	ke.ErrorCode = C.GoString(C.kernel_get_last_error_code())
+	if osError := C.kernel_get_last_error_local_os_error(); osError != 0 {
+		// The kernel reports the OS error number and path, not the failed call.
+		ke.cause = &fs.PathError{
+			Op:   "volume transfer",
+			Path: C.GoString(C.kernel_get_last_error_local_path()),
+			Err:  syscall.Errno(osError),
+		}
 	}
 	klog("kernel error: code=%d sqlstate=%q vendor=%d http=%d retryable=%v msg=%q",
 		ke.Code, ke.SQLState, ke.VendorCode, ke.HTTPStatus, ke.Retryable, ke.Message)

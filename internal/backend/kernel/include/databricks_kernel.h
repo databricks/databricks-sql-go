@@ -850,19 +850,17 @@ KernelStatusCode kernel_statement_set_query_tags(kernel_statement_t* stmt,
                                                  const char* query_tags);
 
 /*
- * Set the Volume transfer options for later executions of `stmt`. With them,
+ * Set the local directories Volume transfers of `stmt` may use. With them,
  * executing a Volume PUT, GET or REMOVE also runs its file transfer, and the
  * execution fails if the transfer does. `allowed_paths_json`: JSON array of
  * local directories a transfer may use; the local path, with symlinks
- * resolved, must be inside one of them. NULL clears the options, so a Volume
- * statement returns its instruction row without transferring.
- * `remove_not_found_is_success`: report success when REMOVE targets a missing
- * object. The options survive kernel_statement_set_sql. This API takes no upload
- * bytes, so `PUT '__input_stream__'` fails.
+ * resolved, must be inside one of them. NULL clears them, so a Volume
+ * statement returns its instruction row without transferring. The setting
+ * survives kernel_statement_set_sql. This API takes no upload bytes, so
+ * `PUT '__input_stream__'` fails.
  */
-KernelStatusCode kernel_statement_set_volume_options(kernel_statement_t* stmt,
-                                                     const char* allowed_paths_json,
-                                                     bool remove_not_found_is_success);
+KernelStatusCode kernel_statement_set_volume_allowed_paths(kernel_statement_t* stmt,
+                                                           const char* allowed_paths_json);
 
 /*
  * Wait-for-result execution without an overall client polling deadline.

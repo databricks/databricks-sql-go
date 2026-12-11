@@ -51,7 +51,14 @@ type KernelError struct {
 	HTTPStatus uint16
 	Retryable  bool
 	QueryID    string
+	// ErrorCode is the kernel's string code, such as VOLUME_PATH_NOT_ALLOWED.
+	ErrorCode string
+	cause     error
 }
+
+// Unwrap returns the *fs.PathError behind a local file error, so errors.Is
+// matches fs.ErrNotExist and the other fs errors.
+func (e *KernelError) Unwrap() error { return e.cause }
 
 func (e *KernelError) Error() string {
 	// Append the server query id when present — it is the one correlation handle
@@ -135,6 +142,11 @@ func isBadConnection(code int) bool {
 // invalid session handles are fatal; other missing resources or invalid
 // arguments leave the session usable.
 func isSessionFatal(ke *KernelError) bool {
+	// A Volume storage request goes to cloud storage, so its failure says nothing
+	// about the session.
+	if strings.HasPrefix(ke.ErrorCode, "VOLUME_STORAGE_") {
+		return false
+	}
 	switch ke.Code {
 	case statusUnauthenticated, statusUnavailable, statusNetworkError:
 		return true
