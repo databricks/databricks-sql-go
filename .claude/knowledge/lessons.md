@@ -1,6 +1,6 @@
 # Lessons
 
-<!-- distilled-through: 2026-11-18 -->
+<!-- distilled-through: 2026-12-13 -->
 
 ## Configuration and authentication
 - L-0001 (1×, #446): Verify kernel session parameters and proxies separately from Thrift: kernel allowlists configuration keys and supports HTTP(S) proxies, while Thrift may accept additional keys/schemes.
@@ -25,6 +25,7 @@
 - L-0020 (1×, #556): Check integer duration values against MinInt64/unit and MaxInt64/unit before multiplication; report overflow with the parameter name.
 - L-0060 [phase=review] (1×, #566): Kernel applies case variants of client-only session-conf keys in sorted byte order, so the canonical lowercase key wins; check pinned session.rs before flagging map-order nondeterminism.
 - L-0061 (1×, #566): Forwarding a formerly inert option to a backend is a behavior change: label it so in CHANGELOG, explain the effect of existing tuned values, and test set values, not only unset.
+- L-0109 (1×, #610): Functional options depending on another config field (e.g. Host) must read it lazily at first use (e.g. sync.Once in Authenticate), not at apply time; test both option orders.
 
 ## Native boundaries and lifecycle
 - L-0021 (1×, #450): Never place fabricated Go pointers or cgo.Handle values into C pointer slots. Use NULL with a global sink or a real C allocation.
@@ -36,11 +37,15 @@
 - L-0027 (1×, #479): Verify errors.Is/errors.As through the production-shaped wrapping chain; bare-sentinel fakes do not test real error matching.
 - L-0028 (1×, #484): Handle lifetime independence across cgo objects must be confirmed against the pinned kernel ABI/tests and recorded as a load-bearing ownership assumption.
 - L-0029 (1×, #484): Pin Go constants mirrored from C macros with compile-time drift assertions rather than optional tagged runtime tests.
-- L-0030 (2×, #497): New ABI symbols require released bindings pins in go.mod/go.sum, not only KERNEL_REV. Hand-mirrored layouts must match the published header field order, types and size.
+- L-0030 (3×, #628 #497): Kernel feature PRs may call new ABI symbols built from KERNEL_REV; released bindings pins in go.mod/go.sum are bumped at driver release, so don't block on it. Hand-mirrored layouts must match published header order, types, size.
 - L-0031 (1×, #496): Keep ABI/header/pin migrations focused enough to verify binding compatibility and bisect independently of feature behavior.
 - L-0032 (1×, #496): Shared singleflight fetches need detached, bounded contexts; individual waiters honor their own cancellation without aborting shared work.
-- L-0033 (1×, #295 #371): Result downloads deliberately outlive QueryContext cancellation. Preserve the detached rows-fetch contract and bound downloads with explicit timeouts/client options.
+- L-0033 (2×, #628 #371 #295): Result downloads and Volume transfers run after the statement finishes and outlive QueryContext cancellation. Document which timeout/context deadline bounds them (not WithClientQueryTimeout) and test return at the deadline.
 - L-0034 (1×, #555): Retry non-idempotent RPCs on proven pre-send dial failures only; generic transport failures and redirected attempts may have delivered the request.
+- L-0110 (1×, #610): Never pass per-call Go contexts to native callbacks via a session-wide slot; without a per-call ABI ID mapped to context, use context.Background() and document the gap.
+- L-0111 (1×, #610): Cancel/close requests sent after caller cancellation need a context.WithoutCancel or background-derived context so auth/token providers still run while keeping context values.
+- L-0112 (1×, #610): Go errors crossing C as text lose identity: store the original and re-wrap with %w only on exact text match, test errors.Is with a sentinel, and document the concurrency ambiguity.
+- L-0113 (2×, #628 #610): Session-fatal classification: exempt failures from non-workspace endpoints (cloud storage, presigned URLs). If matching kernel message substrings, cite the exact kernel source text and keep a regression test run at pin bumps.
 
 ## Arrow results and metadata
 - L-0035 (2×, #492): Malformed server rows must return wrapped errors, not panic. Keep ColumnType metadata consistent with produced values and use physical-type fallback when logical conversion is unavailable.
@@ -66,6 +71,8 @@
 - L-0053 (1×, #536): Prove no-storage-egress behavior through a workspace-only CONNECT proxy, asserting complete results and zero blocked attempts.
 - L-0054 (2×, #559 #558 #555): Join test goroutines with bounded cleanup and context cancellation. Synchronize with channels and report callback failures without FailNow/Fatal from foreign goroutines.
 - L-0055 (1×, #561): Root Go files must remain package dbsql/dbsql_test even behind tags; declare developer tools with the go.mod tool directive.
+- L-0114 (2×, #630 #628): When an operation could repeat with the same end state (PUT/GET/REMOVE, idempotent writes), have the mock count requests and assert the exact count, not only final content.
+- L-0115 [phase=review] (1×, #630 #628): User-facing behavior claims added to doc.go or CHANGELOG, especially Thrift/kernel differences, need a test through that exact entry point (QueryContext vs ExecContext) in the same PR.
 
 ## Bot workflow
 - L-0056 (1×, #442): Use concrete serving-endpoints/model/invocations MODEL_ENDPOINT URLs; anthropic/invocations produces an invalid translated CLI route.
