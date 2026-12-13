@@ -156,6 +156,25 @@ func TestKernelVolumeStatements(t *testing.T) {
 		require.Zero(t, s.storageRequests.Load())
 	})
 
+	t.Run("QueryContext with the staging context runs the transfer and returns the instruction row", func(t *testing.T) {
+		directory := t.TempDir()
+		download := filepath.Join(directory, "download.bin")
+		s := newVolumeServer(t, http.StatusOK)
+		s.instruct(t, "GET", download)
+		rows, err := s.conn(t).QueryContext(driverctx.NewContextWithStagingInfo(ctx, []string{directory}), "GET")
+		require.NoError(t, err)
+		defer rows.Close()
+		content, err := fs.ReadFile(os.DirFS(directory), "download.bin")
+		require.NoError(t, err)
+		require.Equal(t, "downloaded", string(content))
+		require.True(t, rows.Next())
+		var operation, url, headers, localFile string
+		require.NoError(t, rows.Scan(&operation, &url, &headers, &localFile))
+		require.Equal(t, "GET", operation)
+		require.Equal(t, download, localFile)
+		require.EqualValues(t, 1, s.storageRequests.Load())
+	})
+
 	t.Run("a storage failure keeps the connection", func(t *testing.T) {
 		directory := t.TempDir()
 		s := newVolumeServer(t, http.StatusUnauthorized)
