@@ -172,6 +172,8 @@ func TestKernelVolumeStatements(t *testing.T) {
 		require.NoError(t, rows.Scan(&operation, &url, &headers, &localFile))
 		require.Equal(t, "GET", operation)
 		require.Equal(t, download, localFile)
+		require.False(t, rows.Next())
+		require.NoError(t, rows.Err())
 		require.EqualValues(t, 1, s.storageRequests.Load())
 	})
 
