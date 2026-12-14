@@ -1,6 +1,6 @@
 module github.com/databricks/databricks-sql-go/v2
 
-go 1.26.11
+go 1.26.10
 
 tool gotest.tools/gotestsum
 
