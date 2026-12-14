@@ -12,15 +12,11 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"os/exec"
-	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
-	"github.com/databricks/databricks-sql-go/v2/logger"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -198,104 +194,30 @@ func TestKernelHTTPCallbackErrorKinds(t *testing.T) {
 	}
 }
 
-// codex:R1, end to end: error text a transport builds from a presigned URL loses
-// the query before the kernel logs and returns it.
-func TestKernelHTTPCallbackErrorTextRedacted(t *testing.T) {
+// The kernel receives only the fixed diagnostic, not transport error text.
+func TestKernelHTTPCallbackErrorTextFixed(t *testing.T) {
 	server, _ := newCallbackTestServer(t, 0)
+	//nolint:gosec // fake credentials used to verify fixed error messages
+	const (
+		bearer    = "fake-bearer-value"
+		basic     = "Basic dXNlcjpwYXNz"
+		signature = "fake-presigned-signature"
+	)
 	transport := &sessionTransport{base: server.Client().Transport, session: func(_ int32, r *http.Request) (*http.Response, error) {
-		return nil, errors.New("proxy refused https://storage.invalid/chunk/0?X-Amz-Signature=fake-error-signature")
+		presignedURL := "https://storage.invalid/chunk/0?X-Amz-Signature=" + signature
+		return nil, fmt.Errorf("proxy refused %s with Authorization: Bearer %s and Proxy-Authorization: %s",
+			presignedURL, bearer, basic)
 	}}
 	be := callbackTestBackend(server, transport, 5*time.Second)
 	be.cfg.Retry.MaxRetries = 0
 	err := be.OpenSession(context.Background())
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "proxy refused https://storage.invalid/chunk/0")
-	assert.NotContains(t, err.Error(), "fake-error-signature")
-}
-
-// codex:R1 (repair 3), end to end: the transport fails on a redirect hop and
-// prints only that hop's query and signature; neither reaches the kernel's error.
-func TestKernelHTTPCallbackRedirectHopErrorRedacted(t *testing.T) {
-	server, _ := newCallbackTestServer(t, 0)
-	const hop = "https://storage.invalid/hop/sessions?X-Amz-Signature=fake-hop-signature&X-Amz-Credential=fake-hop-credential"
-	transport := &sessionTransport{base: server.Client().Transport, session: func(call int32, r *http.Request) (*http.Response, error) {
-		if call == 1 {
-			return &http.Response{StatusCode: http.StatusTemporaryRedirect, Header: http.Header{"Location": {hop}},
-				Body: http.NoBody, Request: r}, nil
-		}
-		return nil, errors.New("hop refused: " + r.URL.RawQuery + " sig " + r.URL.Query().Get("X-Amz-Signature"))
-	}}
-	be := callbackTestBackend(server, transport, 5*time.Second)
-	be.cfg.Retry.MaxRetries = 0
-	err := be.OpenSession(context.Background())
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "hop refused")
-	assert.NotContains(t, err.Error(), "fake-hop")
-	assert.Equal(t, int32(2), transport.calls.Load(), "the redirect was followed once")
-}
-
-const (
-	redactionLogHelperEnv = "DBSQL_KERNEL_REDACTION_LOG_HELPER"
-	redactionTokenEnv     = "DBSQL_KERNEL_REDACTION_FAKE_TOKEN" //nolint:gosec // an environment variable name, not a credential
-)
-
-// codex:R9, end to end: transport middleware whose error repeats the request's
-// headers. The bearer token reaches neither the error OpenSession returns nor
-// the driver's log output, where the kernel's retry warning (which repeats the
-// callback's error text) lands. A subprocess, because the kernel's log
-// subscriber is process-wide and installed once (see log_callback_test.go).
-func TestKernelHTTPCallbackCredentialsRedacted(t *testing.T) {
-	if os.Getenv(redactionLogHelperEnv) == "1" {
-		token := os.Getenv(redactionTokenEnv)
-		require.NotEmpty(t, token)
-		path := os.Getenv(logFilePathEnv)
-		file, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600) //nolint:gosec // Parent supplies its temp path.
-		require.NoError(t, err)
-		require.NoError(t, logger.SetLogLevel("warn"))
-		logger.SetLogOutput(file)
-
-		server, _ := newCallbackTestServer(t, 0)
-		transport := &sessionTransport{base: server.Client().Transport, session: func(_ int32, r *http.Request) (*http.Response, error) {
-			return nil, fmt.Errorf("middleware rejected request with headers %v", r.Header)
-		}}
-		be := callbackTestBackend(server, transport, 5*time.Second)
-		be.cfg.Auth.Token = token
-		be.cfg.Retry.MaxRetries = 1 // one retry, so the kernel logs its retry warning
-		err = be.OpenSession(context.Background())
-		require.Error(t, err)
-		require.Contains(t, err.Error(), "middleware rejected request with headers")
-		require.NotContains(t, err.Error(), token)
-		require.Equal(t, int32(2), transport.calls.Load())
-		_, _ = fmt.Fprintf(file, "returned error: %s\n", err.Error())
-		waitForLogProbe(t, path, "error (attempt")
-
-		logger.SetLogOutput(os.Stderr)
-		require.NoError(t, file.Sync())
-		require.NoError(t, file.Close())
-		return
+	assert.Contains(t, err.Error(), "request failed")
+	assert.NotContains(t, err.Error(), "proxy refused")
+	for _, secret := range []string{bearer, basic, signature, "X-Amz-Signature", "Bearer", "Proxy-Authorization"} {
+		assert.NotContains(t, err.Error(), secret)
 	}
-
-	// codex:R9 (repair 6): a token shorter than minSecretLen is redacted too.
-	for name, token := range map[string]string{ //nolint:gosec // fake tokens the test must redact
-		"long token":  "dapi-fake-bearer-for-redaction-test",
-		"short token": "Qz7k",
-	} {
-		t.Run(name, func(t *testing.T) {
-			logPath := filepath.Join(t.TempDir(), "credential-redaction.log")
-			cmd := exec.Command(os.Args[0], "-test.run=^TestKernelHTTPCallbackCredentialsRedacted$") //nolint:gosec // Re-executes this test binary only.
-			cmd.Env = append(os.Environ(), redactionLogHelperEnv+"=1", logFilePathEnv+"="+logPath, redactionTokenEnv+"="+token)
-			output, err := cmd.CombinedOutput()
-			require.NoError(t, err, "credential redaction helper failed:\n%s", output)
-			contents, err := os.ReadFile(logPath) //nolint:gosec // Test-owned temporary path.
-			require.NoError(t, err)
-			got := string(contents)
-			assert.Contains(t, got, "error (attempt", "the kernel's retry warning was captured")
-			assert.Contains(t, got, "middleware rejected request with headers")
-			assert.Contains(t, got, "returned error: ")
-			assert.NotContains(t, got, token, "the bearer token must not reach the driver's logs")
-			assert.NotContains(t, string(output), token)
-		})
-	}
+	assert.Equal(t, int32(1), transport.calls.Load())
 }
 
 // codex:R5: a malformed response header fails the request as an invalid

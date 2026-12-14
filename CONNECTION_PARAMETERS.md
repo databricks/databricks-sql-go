@@ -241,10 +241,11 @@ and the driver follows redirects with `http.Client` rules, as on the Thrift path
   not exist and a proxy that rejects its credentials are never retried.
 - A redirect from `https` to `http` is refused. The Thrift path follows it.
 - Limits: Volume `PUT` / `GET` / `REMOVE` are already rejected on the kernel path, and
-  Azure service-principal tenant discovery is not supported with a transport. Cancelling
-  a statement does not abort a request already inside the transport; it ends at its
-  deadline. Each response body, CloudFetch chunks included, is read in full and copied
-  once more than without a transport.
+  Azure service-principal tenant discovery is not supported with a transport. If the
+  kernel cancels a request already inside the transport, the Go call keeps running until
+  its own request timeout expires; its result is discarded. Each response body,
+  CloudFetch chunks included, is read in full and copied once more than without
+  a transport.
 
 Without `WithTransport`, the dedicated kernel TLS knobs cover the common reasons for a
 custom transport:

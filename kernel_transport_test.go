@@ -259,13 +259,13 @@ func TestKernelTransportErrorFailsConnect(t *testing.T) {
 	defer cancel()
 
 	// One connect, as the Thrift baseline: exactly one CreateSession attempt, with
-	// the transport's error and no kernel retry around it (codex:R2).
+	// the fixed request error and no kernel retry around it (codex:R2).
 	conn, err := c.Connect(ctx)
 	if conn != nil {
 		_ = conn.Close()
 	}
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "probe: erroring transport always fails", "the transport's own error is reported")
+	assert.Contains(t, err.Error(), "request failed", "transport diagnostics are fixed")
 	assert.Contains(t, err.Error(), "failed after 1 attempts")
 	assert.NotErrorIs(t, err, dbsqlerr.ErrNotSupportedByKernel)
 	assert.Equal(t, 1, transport.count("warehouse:POST sessions"), "exactly one CreateSession attempt per connect")
@@ -277,7 +277,7 @@ func TestKernelTransportErrorFailsConnect(t *testing.T) {
 	defer db.Close() //nolint:errcheck
 	err = db.PingContext(ctx)
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "probe: erroring transport always fails")
+	assert.Contains(t, err.Error(), "request failed")
 	assert.NotErrorIs(t, err, dbsqlerr.ErrNotSupportedByKernel)
 	assert.Equal(t, int32(0), s.warehouseRequests.Load(), "nothing reaches the warehouse around the transport")
 	assert.Equal(t, int32(0), s.unmarked.Load())
@@ -305,7 +305,7 @@ func TestKernelTransportFailingDownloadsFailQuery(t *testing.T) {
 		_ = rows.Close()
 	}
 	require.Error(t, err, "a transport that rejects downloads must fail the CloudFetch result")
-	assert.Contains(t, err.Error(), "probe: downloads rejected")
+	assert.Contains(t, err.Error(), "request failed")
 	assert.NotContains(t, err.Error(), "fake-signature", "the presigned query must not reach error text")
 	assert.Equal(t, int32(0), s.downloads.Load(), "no download may bypass the transport")
 	assert.GreaterOrEqual(t, transport.count("download"), 1)
@@ -408,7 +408,7 @@ func TestKernelTransportPermanentOpenFailureNotRedialed(t *testing.T) {
 			return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"X-Bad": {"a\x00b"}},
 				Body: io.NopCloser(strings.NewReader(`{"session_id":"x"}`)), Request: r}, nil
 		}, "invalid response"},
-		{"peer TLS alert (mTLS server, no client certificate)", toMTLS, "remote error"},
+		{"peer TLS alert (mTLS server, no client certificate)", toMTLS, "TLS failure"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
