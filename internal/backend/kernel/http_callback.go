@@ -138,10 +138,10 @@ func copyHostRequest(request *C.KernelHttpRequest) hostRequest {
 	return req
 }
 
-// setHostError reports a failed attempt. The message is sanitized once more
-// here, the last point before it crosses the C ABI.
+// setHostError reports a failed attempt. Its fixed diagnostic is safe to pass
+// across the C ABI.
 func setHostError(response *C.KernelHttpResponse, herr *hostError) {
-	message := newCStr(sanitizeDiagnostic(herr.Message))
+	message := newCStr(herr.Message)
 	defer message.free()
 	C.kernel_http_response_set_error(response, C.int32_t(herr.Kind), message.c)
 }

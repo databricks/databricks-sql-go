@@ -4,14 +4,12 @@ import (
 	"bytes"
 	"compress/gzip"
 	"crypto/tls"
-	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -139,66 +137,14 @@ func TestHTTPBridgeRedirects(t *testing.T) {
 	})
 }
 
-// codex:R1 (repair 3): the transport fails on a redirect hop to a presigned URL
-// and its error names only that hop's query or signature, never the original
-// URL's. The recorded hop URL is redaction context, so neither leaks.
-func TestHTTPBridgeRedirectHopErrorRedacted(t *testing.T) {
-	const hop = "https://signed.invalid/chunk/0?X-Amz-Signature=hop-signature-123&X-Amz-Credential=hop-credential"
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		http.Redirect(w, r, hop, http.StatusFound)
+func TestHTTPBridgeRedirectLimit(t *testing.T) {
+	loop := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "/again", http.StatusFound)
 	}))
-	defer server.Close()
-
-	for name, fail := range map[string]func(*http.Request) error{
-		"query only": func(r *http.Request) error { return fmt.Errorf("rejected %s", r.URL.RawQuery) },
-		"signature only": func(r *http.Request) error {
-			return fmt.Errorf("bad signature %s", r.URL.Query().Get("X-Amz-Signature"))
-		},
-		"credential only": func(r *http.Request) error {
-			return fmt.Errorf("bad credential %s", r.URL.Query().Get("X-Amz-Credential"))
-		},
-	} {
-		t.Run(name, func(t *testing.T) {
-			var hops atomic.Int32
-			transport := roundTripFunc(func(r *http.Request) (*http.Response, error) {
-				if r.URL.Host == "signed.invalid" {
-					hops.Add(1)
-					return nil, fail(r)
-				}
-				return http.DefaultTransport.RoundTrip(r)
-			})
-			_, herr := newHTTPBridge(transport).do(hostRequest{Method: http.MethodGet, URL: server.URL + "/start?page=1", Timeout: 10 * time.Second})
-			require.NotNil(t, herr)
-			assert.Equal(t, int32(1), hops.Load(), "the redirect reached the signed hop")
-			assert.Contains(t, herr.Message, redactedText)
-			assert.NotContains(t, herr.Message, "hop-signature")
-			assert.NotContains(t, herr.Message, "hop-credential")
-		})
-	}
-
-	t.Run("body read error on the redirected response", func(t *testing.T) {
-		transport := roundTripFunc(func(r *http.Request) (*http.Response, error) {
-			if r.URL.Host == "signed.invalid" {
-				return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Request: r,
-					Body: io.NopCloser(&failingReader{err: fmt.Errorf("reset reading %s", r.URL.Query().Get("X-Amz-Signature"))})}, nil
-			}
-			return http.DefaultTransport.RoundTrip(r)
-		})
-		_, herr := newHTTPBridge(transport).do(hostRequest{Method: http.MethodGet, URL: server.URL + "/start", Timeout: 10 * time.Second})
-		require.NotNil(t, herr)
-		assert.Contains(t, herr.Message, "reset reading "+redactedText)
-		assert.NotContains(t, herr.Message, "hop-signature")
-	})
-
-	t.Run("default redirect limit is kept", func(t *testing.T) {
-		loop := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			http.Redirect(w, r, "/again", http.StatusFound)
-		}))
-		defer loop.Close()
-		_, herr := newHTTPBridge(http.DefaultTransport).do(hostRequest{Method: http.MethodGet, URL: loop.URL, Timeout: 10 * time.Second})
-		require.NotNil(t, herr)
-		assert.Contains(t, herr.Message, "stopped after 10 redirects")
-	})
+	defer loop.Close()
+	_, herr := newHTTPBridge(http.DefaultTransport).do(hostRequest{Method: http.MethodGet, URL: loop.URL, Timeout: 10 * time.Second})
+	require.NotNil(t, herr)
+	assert.Equal(t, "GET "+redactURL(loop.URL)+": request failed", herr.Message)
 }
 
 type failingReader struct{ err error }
@@ -252,7 +198,7 @@ func TestHTTPBridgeContentEncoding(t *testing.T) {
 		_, herr := newHTTPBridge(transport).do(hostRequest{Method: http.MethodGet, URL: "https://warehouse.invalid/x", Timeout: 10 * time.Second})
 		require.NotNil(t, herr)
 		assert.Equal(t, hostErrorOther, herr.Kind)
-		assert.Contains(t, herr.Message, "gzip")
+		assert.Equal(t, "GET https://warehouse.invalid/x: request failed", herr.Message)
 	})
 
 	// codex:R5 (repair 3): decoding must not discard a malformed Content-Length;
@@ -297,60 +243,42 @@ func TestHTTPBridgeErrorKinds(t *testing.T) {
 
 	presigned := "https://storage.invalid/chunk/0?X-Amz-Signature=secret-signature&X-Amz-Credential=secret"
 	cases := []struct {
-		name      string
-		transport http.RoundTripper
-		url       string
-		kind      hostErrorKind
-		contains  string
+		name       string
+		transport  http.RoundTripper
+		url        string
+		kind       hostErrorKind
+		diagnostic string
 	}{
-		{"connection refused is connect", http.DefaultTransport, closedURL, hostErrorConnect, "refused"},
-		{"dial timeout is connect", roundTripFunc(func(*http.Request) (*http.Response, error) {
+		{"connection refused", http.DefaultTransport, closedURL, hostErrorConnect, "connection failed"},
+		{"dial timeout", roundTripFunc(func(*http.Request) (*http.Response, error) {
 			return nil, &net.OpError{Op: "dial", Net: "tcp", Err: timeoutError{}}
-		}), presigned, hostErrorConnect, "dial"},
+		}), presigned, hostErrorConnect, "timeout"},
 		{"unknown host is permanent", roundTripFunc(func(*http.Request) (*http.Response, error) {
 			return nil, &net.DNSError{Err: "no such host", Name: "storage.invalid", IsNotFound: true}
-		}), presigned, hostErrorPermanent, "no such host"},
+		}), presigned, hostErrorPermanent, "host not found"},
 		{"temporary DNS failure is connect", roundTripFunc(func(*http.Request) (*http.Response, error) {
 			return nil, &net.DNSError{Err: "server misbehaving", Name: "storage.invalid", IsTemporary: true}
-		}), presigned, hostErrorConnect, "server misbehaving"},
-		{"proxy rejecting the credentials is permanent", roundTripFunc(func(*http.Request) (*http.Response, error) {
+		}), presigned, hostErrorConnect, "DNS lookup failed"},
+		{"proxy rejecting credentials is permanent", roundTripFunc(func(*http.Request) (*http.Response, error) {
 			return nil, &net.OpError{Op: "proxyconnect", Net: "tcp", Err: errors.New("Proxy Authentication Required")}
-		}), presigned, hostErrorPermanent, "Proxy Authentication Required"},
-		{"proxy that cannot be reached is connect", roundTripFunc(func(*http.Request) (*http.Response, error) {
+		}), presigned, hostErrorPermanent, "proxy rejected credentials"},
+		{"proxy cannot be reached is connect", roundTripFunc(func(*http.Request) (*http.Response, error) {
 			return nil, &net.OpError{Op: "proxyconnect", Net: "tcp", Err: errors.New("connection refused")}
-		}), presigned, hostErrorConnect, "connection refused"},
-		{"unknown CA is tls", http.DefaultTransport, tlsServer.URL, hostErrorTLS, "certificate"},
+		}), presigned, hostErrorConnect, "proxy connection failed"},
+		{"unknown CA is TLS", http.DefaultTransport, tlsServer.URL, hostErrorTLS, "TLS failure"},
 		{"read timeout is timeout", roundTripFunc(func(*http.Request) (*http.Response, error) {
 			return nil, &net.OpError{Op: "read", Net: "tcp", Err: timeoutError{}}
-		}), presigned, hostErrorTimeout, "read"},
+		}), presigned, hostErrorTimeout, "timeout"},
 		{"plain error is other", roundTripFunc(func(*http.Request) (*http.Response, error) {
 			return nil, errors.New("probe: always fails")
-		}), presigned, hostErrorOther, "probe: always fails"},
-		// codex:R1: a transport's own error text that repeats the presigned URL, its
-		// query or a signature alone must not carry them across the C ABI.
-		{"wrapped error with the full URL", roundTripFunc(func(r *http.Request) (*http.Response, error) {
-			return nil, fmt.Errorf("proxy refused %s: %w", r.URL, errors.New("403"))
-		}), presigned, hostErrorOther, "proxy refused https://storage.invalid/chunk/0"},
-		{"url.Error inside url.Error", roundTripFunc(func(r *http.Request) (*http.Response, error) {
-			return nil, &url.Error{Op: "Get", URL: r.URL.String(), Err: errors.New("upstream reset")}
-		}), presigned, hostErrorOther, "upstream reset"},
-		{"query only", roundTripFunc(func(r *http.Request) (*http.Response, error) {
-			return nil, fmt.Errorf("rejected query %s", r.URL.RawQuery)
-		}), presigned, hostErrorOther, "rejected query <redacted>"},
-		{"signature value alone, decoded", roundTripFunc(func(r *http.Request) (*http.Response, error) {
-			return nil, fmt.Errorf("bad signature %q", r.URL.Query().Get("X-Amz-Signature"))
-		}), presigned, hostErrorOther, "bad signature"},
-		{"another URL in the text", roundTripFunc(func(*http.Request) (*http.Response, error) {
-			return nil, errors.New("redirected to https://user:secret-pw@other.invalid/x?token=secret-token#secret")
-		}), presigned, hostErrorOther, "redirected to https://other.invalid/x"},
+		}), presigned, hostErrorOther, "request failed"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			_, herr := newHTTPBridge(tc.transport).do(hostRequest{Method: http.MethodGet, URL: tc.url, Timeout: 10 * time.Second})
 			require.NotNil(t, herr)
-			assert.Equal(t, tc.kind, herr.Kind, herr.Message)
-			assert.Contains(t, herr.Message, tc.contains)
-			assert.NotContains(t, herr.Message, "secret", "the URL query must not reach error text")
+			assert.Equal(t, tc.kind, herr.Kind)
+			assert.Equal(t, "GET "+redactURL(tc.url)+": "+tc.diagnostic, herr.Message)
 		})
 	}
 }
@@ -384,7 +312,7 @@ func TestHTTPBridgeRefusesHTTPSDowngrade(t *testing.T) {
 		Header: [][2]string{{"Authorization", "Bearer secret-token"}}, Timeout: 10 * time.Second})
 	require.NotNil(t, herr)
 	assert.Equal(t, hostErrorOther, herr.Kind, herr.Message)
-	assert.Contains(t, herr.Message, "refused a redirect from https to http")
+	assert.Equal(t, "GET "+redactURL(secure.URL+"/start")+": request failed", herr.Message)
 	assert.Equal(t, int32(0), plainRequests.Load(), "the plain-HTTP server must not be contacted")
 
 	// HTTPS to HTTPS and HTTP to HTTP redirects are still followed.
@@ -424,7 +352,7 @@ func TestHTTPBridgeConnectOnlyBeforeSend(t *testing.T) {
 		_, herr := newHTTPBridge(http.DefaultTransport).do(execute)
 		require.NotNil(t, herr)
 		assert.Equal(t, hostErrorOther, herr.Kind, herr.Message)
-		assert.Contains(t, herr.Message, "refused")
+		assert.Contains(t, herr.Message, "connection failed")
 		assert.Equal(t, int32(1), posts.Load(), "the first hop received the POST")
 	})
 
@@ -461,117 +389,32 @@ func TestHTTPBridgeConnectOnlyBeforeSend(t *testing.T) {
 	})
 }
 
-// codex:R9: transport middleware that repeats the request in its error must not
-// carry the request's credentials across the C ABI: auth headers (bearer token,
-// Basic credentials), cookies, token-named headers and OAuth form values.
-func TestHTTPBridgeRedactsRequestCredentials(t *testing.T) {
-	//nolint:gosec // fake credentials the test must redact
+func TestHTTPBridgeDoesNotForwardTransportErrorText(t *testing.T) {
+	//nolint:gosec // fake credentials used to verify fixed error messages
 	const (
-		bearer        = "dapi-fake-bearer-token-0001"
-		clientSecret  = "fake-oauth-client-secret-0002"
-		refreshToken  = "fake/refresh+token=0003"
-		basicPassword = "fake-basic-password-0004"
-		cookieValue   = "fake-session-cookie-0005"
-		spToken       = "fake-sp-management-token-0006"
+		bearer    = "dapi-fake-bearer-token-0001"
+		basic     = "Basic cHJveHktdXNlcjpwYXNzd29yZA=="
+		signature = "fake-presigned-signature-0002"
 	)
-	basic := base64.StdEncoding.EncodeToString([]byte("proxy-user:" + basicPassword))
-	body := url.Values{
-		"grant_type": {"refresh_token"}, "client_id": {"app"},
-		"client_secret": {clientSecret}, "refresh_token": {refreshToken},
-	}.Encode()
-	req := hostRequest{Method: http.MethodPost, URL: "https://idp.invalid/oidc/v1/token", Body: []byte(body), Timeout: 10 * time.Second,
+	requestURL := "https://storage.invalid/chunk/0?X-Amz-Signature=" + signature
+	transport := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		return nil, fmt.Errorf("request failed for %s with %s and %s",
+			r.URL, r.Header.Get("Authorization"), r.Header.Get("Proxy-Authorization"))
+	})
+	_, herr := newHTTPBridge(transport).do(hostRequest{
+		Method: http.MethodGet,
+		URL:    requestURL,
 		Header: [][2]string{
 			{"Authorization", "Bearer " + bearer},
-			{"Proxy-Authorization", "Basic " + basic},
-			{"Cookie", "a=1; session=" + cookieValue},
-			{"X-Databricks-Azure-SP-Management-Token", spToken},
-			{"Content-Type", "application/x-www-form-urlencoded"},
-		}}
-	transport := roundTripFunc(func(r *http.Request) (*http.Response, error) {
-		sent, _ := io.ReadAll(r.Body)
-		form, _ := url.ParseQuery(string(sent))
-		return nil, fmt.Errorf("middleware rejected headers %v body %s secret %s refresh %s basic %s",
-			r.Header, sent, form.Get("client_secret"), form.Get("refresh_token"), basicPassword)
+			{"Proxy-Authorization", basic},
+		},
+		Timeout: 10 * time.Second,
 	})
-	_, herr := newHTTPBridge(transport).do(req)
 	require.NotNil(t, herr)
-	assert.Equal(t, hostErrorOther, herr.Kind)
-	assert.Contains(t, herr.Message, "middleware rejected headers")
-	assert.Contains(t, herr.Message, redactedText)
-	for _, secret := range []string{bearer, clientSecret, refreshToken, url.QueryEscape(refreshToken), basicPassword, basic, cookieValue, spToken} {
+	assert.Equal(t, "GET https://storage.invalid/chunk/0: request failed", herr.Message)
+	for _, secret := range []string{bearer, basic, signature, "X-Amz-Signature", "Bearer", "Basic"} {
 		assert.NotContains(t, herr.Message, secret)
 	}
-
-	// Without a form Content-Type the body (SQL statement JSON) is left alone;
-	// the headers are still scrubbed.
-	plain := hostRequest{Method: http.MethodPost, URL: "https://warehouse.invalid/api/2.0/sql/statements",
-		Body: []byte(`{"statement":"SELECT 'visible-statement-text'"}`), Timeout: 10 * time.Second,
-		Header: [][2]string{{"Authorization", "Bearer " + bearer}, {"Content-Type", "application/json"}}}
-	_, herr = newHTTPBridge(transport).do(plain)
-	require.NotNil(t, herr)
-	assert.Contains(t, herr.Message, "visible-statement-text")
-	assert.NotContains(t, herr.Message, bearer)
-}
-
-// codex:R9 (repair 6): known credentials shorter than minSecretLen are redacted
-// too; only ambiguous values (query values, non-credential form fields) keep
-// the length rule. A short cookie value does not garble the words around it.
-func TestHTTPBridgeRedactsShortCredentials(t *testing.T) {
-	//nolint:gosec // fake credentials the test must redact
-	const (
-		bearer        = "Qz7k"
-		basicPassword = "pw9"
-		clientSecret  = "s3c"
-		refreshToken  = "r+t"
-		verifier      = "v7f"
-		cookieValue   = "c0k"
-		spToken       = "sp1"
-		urlPassword   = "u2p"
-	)
-	basic := base64.StdEncoding.EncodeToString([]byte("proxy-user:" + basicPassword))
-	body := url.Values{
-		"grant_type": {"refresh_token"}, "client_id": {"app"},
-		"client_secret": {clientSecret}, "refresh_token": {refreshToken}, "code_verifier": {verifier},
-	}.Encode()
-	transport := roundTripFunc(func(r *http.Request) (*http.Response, error) {
-		sent, _ := io.ReadAll(r.Body)
-		form, _ := url.ParseQuery(string(sent))
-		password, _ := r.URL.User.Password()
-		return nil, fmt.Errorf("middleware rejected headers %v body %s; client_secret=%s refresh=%q verifier [%s] bearer %s basic %s cookie %s sp %s url-password %s",
-			r.Header, sent, form.Get("client_secret"), form.Get("refresh_token"), form.Get("code_verifier"),
-			bearer, basicPassword, cookieValue, spToken, password)
-	})
-	req := hostRequest{Method: http.MethodPost, URL: "https://user:" + urlPassword + "@idp.invalid/oidc/v1/token",
-		Body: []byte(body), Timeout: 10 * time.Second,
-		Header: [][2]string{
-			{"Authorization", "Bearer " + bearer},
-			{"Proxy-Authorization", "Basic " + basic},
-			{"Cookie", "lang=en; session=" + cookieValue},
-			{"X-Databricks-Azure-SP-Management-Token", spToken},
-			{"Content-Type", "application/x-www-form-urlencoded"},
-		}}
-	_, herr := newHTTPBridge(transport).do(req)
-	require.NotNil(t, herr)
-	assert.Equal(t, hostErrorOther, herr.Kind)
-	for _, secret := range []string{bearer, basicPassword, clientSecret, refreshToken, url.QueryEscape(refreshToken),
-		verifier, cookieValue, spToken, urlPassword} {
-		assert.NotContains(t, herr.Message, secret)
-	}
-	// Readable text survives: the cookie value "en" is replaced only where it
-	// stands alone, and the short, non-credential client_id stays.
-	assert.Contains(t, herr.Message, "middleware rejected headers")
-	assert.Contains(t, herr.Message, "client_id=app")
-	assert.Contains(t, herr.Message, "bearer "+redactedText+" basic "+redactedText)
-}
-
-func TestRedactSecretsShortKnownStandalone(t *testing.T) {
-	s := secrets{known: []string{"ab"}, ambiguous: []string{"cd"}}
-	assert.Equal(t, "tab cab <redacted> [<redacted>] k=<redacted>; cd", redactSecrets("tab cab ab [ab] k=ab; cd", s))
-	assert.Equal(t, "<redacted> <redacted>", redactSecrets("abcdefgh12 abcdefgh", secrets{known: []string{"abcdefgh", "abcdefgh12"}}),
-		"longest first, so a shorter secret does not split a longer one")
-	assert.Equal(t, "<redacted> <redacted>", redactSecrets("abcdefgh red", secrets{known: []string{"abcdefgh", "red"}}),
-		"a short secret does not match inside an earlier replacement")
-	assert.Equal(t, "x <redacted>", redactSecrets("x ab", secrets{known: []string{"", "ab"}}), "an empty secret is ignored")
 }
 
 // codex:R10: a TLS alert from the server (an mTLS server rejecting a client
@@ -592,7 +435,7 @@ func TestHTTPBridgePeerTLSAlertIsTLS(t *testing.T) {
 				URL: server.URL + "/api/2.0/sql/sessions", Body: []byte(`{}`), Timeout: 10 * time.Second})
 			require.NotNil(t, herr)
 			assert.Equal(t, hostErrorTLS, herr.Kind, herr.Message)
-			assert.Contains(t, herr.Message, "remote error")
+			assert.Contains(t, herr.Message, "TLS failure")
 			assert.Equal(t, int32(0), served.Load())
 		})
 	}
@@ -662,23 +505,6 @@ func TestHTTPBridgeNULHeaderBecomesInvalidHeader(t *testing.T) {
 	for _, h := range resp.Header {
 		assert.NotContains(t, h[0]+h[1], "\x00")
 	}
-}
-
-func TestSanitizeDiagnostic(t *testing.T) {
-	const req = "https://user:pass-word-1@storage.invalid/chunk?X-Amz-Signature=abc%2Fdef123456&X-Amz-Expires=3600&page=1" //nolint:gosec // fake credentials the test must redact
-	got := sanitizeDiagnostic(
-		"GET https://storage.invalid/chunk?X-Amz-Signature=abc%2Fdef123456 failed; query X-Amz-Signature=abc%2Fdef123456&X-Amz-Expires=3600&page=1; "+
-			"sig abc%2Fdef123456 / abc/def123456; pw pass-word-1; dial tcp 10.0.0.1:443; other http://h.invalid/p?k=v#f", req)
-	for _, secret := range []string{"abc%2Fdef123456", "abc/def123456", "pass-word-1", "k=v", "#f"} {
-		assert.NotContains(t, got, secret)
-	}
-	assert.Contains(t, got, "GET https://storage.invalid/chunk failed")
-	assert.Contains(t, got, "dial tcp 10.0.0.1:443", "short values such as page=1 are not treated as secrets")
-	assert.Contains(t, got, "other http://h.invalid/p")
-	assert.Equal(t, "plain text", sanitizeDiagnostic("plain text", ""))
-	// Every URL given is redaction context (the request and its redirect hops).
-	assert.Equal(t, "a <redacted> b <redacted>",
-		sanitizeDiagnostic("a first-secret-1 b hop-secret-2", "https://h.invalid/?s=first-secret-1", "https://hop.invalid/?s=hop-secret-2"))
 }
 
 func TestRedactURL(t *testing.T) {
