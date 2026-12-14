@@ -242,6 +242,18 @@ unlimited nor an immediate timeout. For a Volume file transfer it is an idle lim
 rather than a total deadline. WithClientQueryTimeout doesn't cover a transfer,
 which runs after the statement finishes; a context deadline limits one.
 
+WithTransport works on the kernel path too: the kernel sends every HTTP request
+of the session through the transport (SQL API, OAuth token and OIDC discovery,
+CloudFetch downloads, telemetry, feature flags), with each request's deadline as
+its context deadline. The transport then owns TLS, proxying and connection
+pooling, so WithKernelTrustedCerts, WithKernelClientCertificate,
+WithKernelSkipHostnameVerify and WithKernelProxy fail Connect with an error
+wrapping ErrInvalidKernelConfig, and the proxy environment and
+WithSkipTLSHostVerify are not applied, as on Thrift. Unlike Thrift, OAuth
+requests also use the transport. Azure service-principal tenant discovery is not
+supported with a transport, and cancelling a statement does not abort a request
+already inside it. See CONNECTION_PARAMETERS.md for details.
+
 OAuth U2M is interactive: on a cache miss, connecting launches the system browser and
 blocks until login completes or the kernel's ~120s callback timeout expires. Because
 the C ABI can't interrupt session open mid-call, a connection-context deadline is not

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Support `WithTransport` on the kernel backend instead of rejecting it: every HTTP request of the session, including OAuth and CloudFetch downloads, goes through the transport; see [Custom transport on the kernel path](CONNECTION_PARAMETERS.md#custom-transport-on-the-kernel-path). Combining it with a `WithKernel*` TLS or proxy option fails with `ErrInvalidKernelConfig`.
 - **Behavior change:** The kernel backend now calls custom authenticators and token providers on workspace requests, including after automatic Reyden recovery. Federated tokens refresh and are exchanged using the kernel's TLS and proxy settings.
 - **Behavior change:** On Thrift, configuring `WithFederatedTokenProvider` before `WithServerHostname` now exchanges eligible tokens against the configured host instead of attempting an empty host and falling back to the raw token.
 - **Behavior change:** On the kernel backend, `Rows.Close` now waits for the server to close the statement and returns any close error, as on Thrift.

@@ -402,6 +402,90 @@ KernelStatusCode kernel_auth_headers_add(KernelAuthHeaders* headers, const char*
                                          const char* value);
 KernelStatusCode kernel_auth_headers_set_error(KernelAuthHeaders* headers, const char* message);
 
+/* Host HTTP callback (a custom transport). When set, every HTTP request of the
+ * session goes to `callback` instead of the kernel's own client: SQL API,
+ * OAuth (discovery, token, refresh), CloudFetch downloads, telemetry and
+ * feature flags. The kernel still builds each request (retries and backoff,
+ * auth, custom and x-databricks-org-id headers, the effective User-Agent,
+ * per-request deadlines) and calls `callback` once per attempt. The host owns
+ * TLS, proxying, connection pooling, redirects and compression, so the
+ * kernel's TLS (including revocation and the client certificate) and proxy
+ * settings are neither applied nor validated while a callback is set. Volume file
+ * transfers (PUT/GET/REMOVE) and Azure tenant discovery fail with
+ * KernelStatusCode_InvalidArgument while a callback is set. Cancelling a
+ * statement does not abort a request already inside the callback; it ends at
+ * its deadline. The callback must return by that deadline: a few seconds
+ * after it the kernel stops waiting and fails the attempt as a timeout, while
+ * the callback itself keeps running until it returns. A retry of that attempt
+ * calls the callback again, so a host that never returns holds one kernel
+ * thread per attempt until it does.
+ *
+ * The callback reads the request with kernel_http_request_* (method, full URL,
+ * headers, body, and a deadline in milliseconds that covers the whole request),
+ * performs it, fills `response` with kernel_http_response_* and returns 0. It
+ * must set a status in 100-599 and write the whole, decoded body (one or more
+ * write_body calls); a Content-Encoding other than identity, or a header with
+ * CR, LF or NUL, fails the request without a retry. Retryable statuses are
+ * retried as for the kernel's own client. Any non-zero return fails the
+ * attempt; call kernel_http_response_set_error first with a kind:
+ * KernelHttpErrorKind_Connect is retried for every request,
+ * KernelHttpErrorKind_Timeout and KernelHttpErrorKind_Other only for idempotent
+ * ones, and KernelHttpErrorKind_Tls and KernelHttpErrorKind_Permanent never.
+ * Use Permanent for a failure another attempt cannot fix, such as a host name
+ * that does not exist. A non-zero return without set_error is
+ * KernelHttpErrorKind_Other.
+ *
+ * Request and response pointers are valid only while the callback runs; the
+ * kernel copies everything the callback sets before it returns. The callback
+ * runs on kernel threads, possibly concurrently, off the kernel's async
+ * workers, and must not call kernel entry points other than kernel_http_*.
+ * `release` (may be NULL) is called exactly once with `user_data` when the
+ * kernel no longer needs it: after the session is closed and dropped (which can
+ * be after kernel_session_close returns, once background clean-up requests
+ * finish), when the config is freed without opening, or when a later
+ * set_http_callback call replaces this one. `release` may run on any thread,
+ * including a kernel worker, so it must not block. A rejected call (NULL config or
+ * callback) returns KernelStatusCode_InvalidArgument and does not release. */
+typedef struct KernelHttpRequest KernelHttpRequest;
+typedef struct KernelHttpResponse KernelHttpResponse;
+typedef enum KernelHttpErrorKind {
+  KernelHttpErrorKind_Other = 0,
+  KernelHttpErrorKind_Connect = 1,
+  KernelHttpErrorKind_Timeout = 2,
+  KernelHttpErrorKind_Tls = 3,
+  KernelHttpErrorKind_Permanent = 4,
+} KernelHttpErrorKind;
+typedef int32_t (*KernelHttpCallback)(void* user_data, const KernelHttpRequest* request,
+                                      KernelHttpResponse* response);
+typedef void (*KernelHttpReleaseCallback)(void* user_data);
+KernelStatusCode kernel_session_config_set_http_callback(KernelSessionConfig* config,
+                                                         KernelHttpCallback callback,
+                                                         KernelHttpReleaseCallback release,
+                                                         void* user_data);
+/* Request accessors. Strings are NUL-terminated; a NULL request or an
+ * out-of-range header index returns NULL (or 0). The body accessor writes the
+ * length to `*len` and returns NULL for an empty body. */
+const char* kernel_http_request_method(const KernelHttpRequest* request);
+const char* kernel_http_request_url(const KernelHttpRequest* request);
+size_t kernel_http_request_header_count(const KernelHttpRequest* request);
+const char* kernel_http_request_header_name(const KernelHttpRequest* request, size_t index);
+const char* kernel_http_request_header_value(const KernelHttpRequest* request, size_t index);
+const uint8_t* kernel_http_request_body(const KernelHttpRequest* request, size_t* len);
+uint64_t kernel_http_request_timeout_ms(const KernelHttpRequest* request);
+/* Response setters. Each copies its input. An invalid status or header returns
+ * KernelStatusCode_InvalidArgument and also fails the request, as do a NULL
+ * header name or value and NULL `data` with a non-zero `len`. `data` may be
+ * NULL when `len` is 0. `kind` is a KernelHttpErrorKind; `message` (may be
+ * NULL) must not contain credentials. The kernel removes the user info, query
+ * and fragment of URLs in it. */
+KernelStatusCode kernel_http_response_set_status(KernelHttpResponse* response, int32_t status);
+KernelStatusCode kernel_http_response_add_header(KernelHttpResponse* response, const char* name,
+                                                 const char* value);
+KernelStatusCode kernel_http_response_write_body(KernelHttpResponse* response,
+                                                 const uint8_t* data, size_t len);
+KernelStatusCode kernel_http_response_set_error(KernelHttpResponse* response, int32_t kind,
+                                                const char* message);
+
 /* Optional SP-wide Workload Identity Federation client id used by mandatory
  * token exchange. Unset selects BYOT / account-wide WIF. */
 KernelStatusCode
