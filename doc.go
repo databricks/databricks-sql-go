@@ -220,22 +220,27 @@ RUST_LOG. Filter on the target databricks::sql::kernel (note the colons):
 	DBSQL_KERNEL_DEBUG=1 RUST_LOG=debug ./your_app
 
 Supported on the kernel backend: PAT and OAuth (M2M via WithClientCredentials, U2M
-via the authType=oauthU2M DSN param); reading scalar, nested, and complex-typed
+via the authType=oauthU2M DSN param); custom authenticators and token providers
+(WithAuthenticator, WithTokenProvider, WithExternalToken, WithStaticToken), whose
+Authenticate runs on every kernel request to the workspace with a POST to the Thrift
+endpoint URL (not the kernel request's own method and path); federated token providers
+(WithFederatedTokenProvider*), whose base provider runs on every such request while the
+kernel performs and caches the token exchange; reading scalar, nested, and complex-typed
 results (CloudFetch is transparent); bound query parameters (positional and named);
 context cancellation during execute; the initial namespace (WithInitialNamespace,
 applied post-connect via USE CATALOG / USE SCHEMA); metric-view metadata
 (WithEnableMetricViewMetadata); the retry / backoff policy (WithRetries:
 RetryWaitMin / RetryWaitMax / RetryMax, including the disable form, forwarded to the
 kernel's HTTP retry config); and the TLS, proxy, and session-conf (query tags,
-statement timeout, time zone) options. Federated token providers use one token snapshot
-during setup. Nothing is silently ignored: WithTimeout and token-provider / external /
-static authenticators are rejected at connect; staging (PUT/GET/REMOVE on a
-Unity Catalog volume) is rejected at execute. WithMaxRows is accepted but inert (the
+statement timeout, time zone) options. Nothing is silently ignored: WithTimeout is
+rejected at connect. WithMaxRows is accepted but inert (the
 kernel manages fetching below the C ABI).
 
 Kernel HTTP requests inherit the driver's ClientTimeout (900s by default). If
 that value is zero, the kernel uses its own 120s default; zero is neither
-unlimited nor an immediate timeout.
+unlimited nor an immediate timeout. For a Volume file transfer it is an idle limit
+rather than a total deadline. WithClientQueryTimeout doesn't cover a transfer,
+which runs after the statement finishes; a context deadline limits one.
 
 WithTransport works on the kernel path too: the kernel sends every HTTP request
 of the session through the transport (SQL API, OAuth token and OIDC discovery,
@@ -401,6 +406,11 @@ The Go driver now supports staging operations. In order to use a staging operati
 After doing so, you can execute staging operations using this context using the exec context.
 
 	_, err1 := db.ExecContext(ctx, `PUT 'staging/file.csv' INTO '/Volumes/main/staging_test/e2etests/file.csv' OVERWRITE`)
+
+With the kernel backend, local paths, with symlinks resolved, must be within the
+staging folders, and a local file error matches the fs errors, such as
+fs.ErrNotExist, with errors.Is. Unlike Thrift, QueryContext with the staging
+context also transfers the file, and the instruction row stays readable.
 
 # Errors
 

@@ -72,7 +72,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	dbsqlerr "github.com/databricks/databricks-sql-go/v2/errors"
 	"github.com/databricks/databricks-sql-go/v2/internal/backend"
 	dbsqlerrint "github.com/databricks/databricks-sql-go/v2/internal/errors"
 )
@@ -96,6 +95,7 @@ var kernelSessionSeq atomic.Uint64
 // which may briefly outlive a client-timeout return while its cancel RPC ends.
 type KernelBackend struct {
 	cfg       Config
+	external  *externalAuth
 	session   *C.kernel_session_t
 	sessionID string
 	valid     bool
@@ -145,17 +145,9 @@ func httpPathCarriesOrgRouting(httpPath string) bool {
 // time. The config handle is consumed by kernel_session_open on success and
 // freed by us on any earlier failure.
 func (k *KernelBackend) OpenSession(ctx context.Context) error {
-	// Fail fast on an already-cancelled context before the blocking kernel_session
-	// _open (which the C ABI does not let us interrupt mid-call).
-	//
-	// Deferred (tracked): this ctx is only checked here, at entry — once inside the
-	// blocking kernel_session_open there is no way to honor a deadline/cancel that
-	// fires mid-connect (a slow warehouse cold-start or a connect-time network
-	// partition blocks until the kernel returns on its own). Same class and same
-	// root cause as the CloseSession no-deadline note below (the kernel C ABI
-	// exposes no deadline/cancellation on the session-lifecycle calls); the fix is
-	// the same kernel-side change (a deadline arg or cancel handle), so it's grouped
-	// with that follow-up rather than fixed Go-side with a watchdog here.
+	// Fail fast before opening. During the call a cooperative external authenticator
+	// sees ctx, but the C ABI cannot interrupt other blocking session-open work
+	// (such as a slow warehouse cold-start or network partition).
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -347,10 +339,10 @@ func (k *KernelBackend) OpenSession(ctx context.Context) error {
 	// args and returned before consuming, this would leak, so the contract must be
 	// re-verified against the header when KERNEL_REV is bumped.
 	var sess *C.kernel_session_t
-	err := call(func() C.KernelStatusCode { return C.kernel_session_open(cfg, &sess) })
+	err := callWithContext(ctx, func() C.KernelStatusCode { return C.kernel_session_open(cfg, &sess) })
 	consumed = true
 	if err != nil {
-		return fmt.Errorf("kernel: session_open: %w", toSessionOpenError(err, k.cfg.HTTPTransport != nil, k.cfg.ProxyResolver != nil))
+		return fmt.Errorf("kernel: session_open: %w", k.external.wrapProviderFailure(toSessionOpenError(err, k.cfg.HTTPTransport != nil, k.cfg.ProxyResolver != nil)))
 	}
 	k.session = sess
 	k.valid = true
@@ -369,7 +361,7 @@ func (k *KernelBackend) OpenSession(ctx context.Context) error {
 		// Close the session we just opened, routing through call() so a failed close
 		// is logged (via lastError's Warn) rather than silently discarded — mirroring
 		// CloseSession. The namespace error is authoritative and returned as-is.
-		if closeErr := call(func() C.KernelStatusCode { return C.kernel_session_close(sess) }); closeErr != nil {
+		if closeErr := callWithContext(context.WithoutCancel(ctx), func() C.KernelStatusCode { return C.kernel_session_close(sess) }); closeErr != nil {
 			klogCtx(ctx, "close after initial-namespace failure also failed: %v", closeErr)
 		}
 		k.session = nil
@@ -628,7 +620,8 @@ func describeRetry(r *RetryConfig) string {
 // kernel_session_config_set_auth_* call (M2M scopes go through set_oauth_scopes).
 // PAT and M2M are plain value setters; U2M records the client id / redirect port /
 // scopes and the kernel owns the browser (PKCE) flow, started when the session
-// opens. Empty string args are passed as NULL so the kernel applies its own
+// opens; External registers the driver authenticator as a per-request callback
+// (see setAuthExternal). Empty string args are passed as NULL so the kernel applies its own
 // defaults (e.g. U2M's public client / default port).
 func (k *KernelBackend) setAuth(cfg *C.KernelSessionConfig) error {
 	switch k.cfg.Auth.Mode {
@@ -675,6 +668,16 @@ func (k *KernelBackend) setAuth(cfg *C.KernelSessionConfig) error {
 		}); err != nil {
 			return fmt.Errorf("kernel: set_u2m_token_cache_config: %w", toConnError(err))
 		}
+	case AuthExternal:
+		k.external = &externalAuth{authr: k.cfg.Auth.Authenticator, url: k.cfg.Auth.RequestURL, timeout: k.cfg.RequestTimeout}
+		if err := setAuthExternal(cfg, k.external); err != nil {
+			return fmt.Errorf("kernel: set_auth_external: %w", toConnError(err))
+		}
+		if k.cfg.Auth.ExternalFederation {
+			if err := setAuthExternalFederation(cfg, k.cfg.Auth.FederationClientID); err != nil {
+				return err
+			}
+		}
 	default: // AuthPAT
 		tok := newCStr(k.cfg.Auth.Token)
 		defer tok.free()
@@ -683,15 +686,17 @@ func (k *KernelBackend) setAuth(cfg *C.KernelSessionConfig) error {
 		}); err != nil {
 			return fmt.Errorf("kernel: set_auth_pat: %w", toConnError(err))
 		}
-		if k.cfg.Auth.ClientID != "" {
-			clientID := newCStr(k.cfg.Auth.ClientID)
-			defer clientID.free()
-			if err := call(func() C.KernelStatusCode {
-				return C.kernel_session_config_set_identity_federation_client_id(cfg, clientID.c)
-			}); err != nil {
-				return fmt.Errorf("kernel: set_identity_federation_client_id: %w", toConnError(err))
-			}
-		}
+	}
+	return nil
+}
+
+func setAuthExternalFederation(cfg *C.KernelSessionConfig, clientID string) error {
+	id := newCStrOrNull(clientID)
+	defer id.free()
+	if err := call(func() C.KernelStatusCode {
+		return C.kernel_session_config_set_auth_external_federation(cfg, id.c)
+	}); err != nil {
+		return fmt.Errorf("kernel: set_auth_external_federation: %w", toConnError(err))
 	}
 	return nil
 }
@@ -874,8 +879,8 @@ func (k *KernelBackend) runNamespaceStmt(ctx context.Context, sql string) error 
 // CloseSession tears down the server-side session and returns the kernel's
 // awaited close result.
 //
-// Deferred (tracked): this ignores ctx and blocks in the synchronous call() until
-// kernel_session_close returns, with no deadline — a stalled kernel-side close
+// Deferred (tracked): this preserves ctx values but detaches cancellation and blocks
+// until kernel_session_close returns — a stalled kernel-side close
 // (e.g. a shutdown-time network partition) can block database/sql pool cleanup.
 // A bounded close needs either a kernel_session_close_blocking with a deadline or
 // a Go-side watchdog; grouped with the kernel C-ABI follow-ups.
@@ -884,10 +889,10 @@ func (k *KernelBackend) CloseSession(ctx context.Context) error {
 		return nil
 	}
 	klogCtx(ctx, "CloseSession session=%s", k.sessionID)
-	err := call(func() C.KernelStatusCode { return C.kernel_session_close(k.session) })
+	err := callWithContext(context.WithoutCancel(ctx), func() C.KernelStatusCode { return C.kernel_session_close(k.session) })
 	k.session = nil
 	k.valid = false
-	return toConnError(err)
+	return k.external.wrapProviderFailure(toConnError(err))
 }
 
 // SessionValid backs conn.IsValid → pool eviction. No I/O; inspects state
@@ -928,16 +933,6 @@ func (k *KernelBackend) Execute(ctx context.Context, req backend.ExecRequest) (b
 		// Pinned sql.Conn instances bypass pool validation. Nothing has been sent,
 		// so ErrBadConn can safely retire the connection before this request.
 		return &kernelOp{}, dbsqlerrint.NewBadConnectionError(errors.New("kernel: session is no longer valid"))
-	}
-	// Staging (Unity Catalog volume PUT/GET/REMOVE) needs a local file transfer the
-	// kernel path can't perform, and the kernel C ABI surfaces no IsStagingOperation
-	// signal to drive conn.execStagingOperation. Reject it here rather than let
-	// IsStaging return false and report success with no file moved (silent data loss).
-	// (Bound parameters, by contrast, ARE now supported — bound in execute via the
-	// kernel's raw-param C ABI.)
-	if isStagingStatement(req.Query) {
-		return &kernelOp{}, fmt.Errorf("databricks: staging operations (PUT/GET/REMOVE on a volume) are %w; "+
-			"use the default (Thrift) backend", dbsqlerr.ErrNotSupportedByKernel)
 	}
 	return k.execute(ctx, req)
 }
