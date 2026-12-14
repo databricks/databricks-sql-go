@@ -66,22 +66,20 @@ type Config struct {
 	TLSClientKeyPEM       []byte
 	TLSSkipHostnameVerify bool
 
-	// ProxyURL configures an HTTP or SOCKS proxy for every kernel destination. It
-	// is either resolved from the same HTTP(S)_PROXY / NO_PROXY environment the
-	// Thrift path uses, or set explicitly via WithKernelProxy. Empty leaves proxy
-	// selection to the kernel's own environment handling.
-	//
-	// ProxyUsername / ProxyPassword are out-of-band proxy credentials (an
-	// alternative to embedding them in ProxyURL's userinfo); only WithKernelProxy
-	// sets them, since the env-var path keeps credentials in the URL.
-	// ProxyBypassHosts is a comma-separated no-proxy list honored kernel-side:
-	// WithKernelProxy's list, or on the env-var path NO_PROXY translated to the
-	// kernel's matching rules (plus loopback, and the warehouse when NO_PROXY
-	// bypasses it). Empty fields are passed as NULL (kernel default).
+	// ProxyURL is an explicit WithKernelProxy proxy for every kernel destination,
+	// with optional out-of-band credentials (ProxyUsername / ProxyPassword) and a
+	// comma-separated bypass list the kernel matches (ProxyBypassHosts). Empty
+	// fields are passed as NULL (kernel default).
 	ProxyURL         string
 	ProxyUsername    string
 	ProxyPassword    string
 	ProxyBypassHosts string
+
+	// ProxyResolver, when non-nil, decides the route of each destination of the
+	// session, once (kernel_session_config_set_proxy_resolver): the connector sets it
+	// to Go's http.ProxyFromEnvironment decision when neither WithTransport nor
+	// WithKernelProxy is set. It is never set together with ProxyURL.
+	ProxyResolver ProxyResolver
 
 	// HTTPTransport is the caller's WithTransport. When non-nil, OpenSession
 	// registers it as the kernel's host HTTP callback, so every HTTP request of
