@@ -97,18 +97,21 @@ func newKernelRows(ctx context.Context, op *kernelOp, stream *C.kernel_result_st
 	// telemetry. Assign it only on the success path so cleanup Close() on a
 	// schema/import failure does not record a falsely successful CLOSE_STATEMENT; the
 	// construction error itself is surfaced to and recorded by the conn execute path.
-	// Detach from the caller's cancellation but keep its values (auth/logging), so a
-	// deadline that only gated statement submission can't truncate the result stream.
-	resultsCtx, resultsCancel := context.WithCancel(context2.WithoutCancel(ctx))
+	// The operation owns the detached context and ID created after execute. A
+	// synthetic operation used by tests may not have one.
+	resultsCtx, resultsCancel := op.resultsCtx, op.resultsCancel
+	if resultsCtx == nil {
+		resultsCtx, resultsCancel = context.WithCancel(context2.WithoutCancel(ctx))
+	}
 	r := &kernelRows{ctx: resultsCtx, cancel: resultsCancel, op: op, stream: stream, keyCache: arrowscan.NewStructKeyCache()}
 
 	var csch C.struct_ArrowSchema
-	if err := call(func() C.KernelStatusCode {
+	if err := callWithContextID(op.callContextID, func() C.KernelStatusCode {
 		return C.kernel_result_stream_get_schema(stream, &csch)
 	}); err != nil {
 		op.backend.evictIfSessionFatal(err)
 		r.Close()
-		return nil, fmt.Errorf("kernel: get_schema: %w", toStatementError(err))
+		return nil, fmt.Errorf("kernel: get_schema: %w", op.backend.external.wrapProviderFailure(toStatementError(err)))
 	}
 	sch, err := cdata.ImportCArrowSchema((*cdata.CArrowSchema)(unsafe.Pointer(&csch)))
 	if err != nil {
@@ -213,10 +216,6 @@ func (r *kernelRows) Close() error {
 	}
 	r.closed = true
 	closeStart := time.Now()
-	// Release the detached results context so an aborted Close doesn't leak it.
-	if r.cancel != nil {
-		r.cancel()
-	}
 	if r.cur != nil {
 		r.cur.Release()
 		r.cur = nil
@@ -225,19 +224,22 @@ func (r *kernelRows) Close() error {
 		C.kernel_result_stream_close(r.stream)
 		r.stream = nil
 	}
+	var closeErr error
 	if r.op != nil {
-		r.op.close()
+		_, closeErr = r.op.close(true)
+	}
+	if r.cancel != nil {
+		r.cancel()
 	}
 	// Fire the close telemetry callback so the kernel path records CLOSE_STATEMENT /
 	// execution latency / statement success-or-failure like the Thrift path does
-	// (conn gates this on OnClose being called). The kernel teardown has no fallible
-	// close RPC — the C stream/statement closes don't surface an error — so closeErr
-	// is nil; iterationErr carries any failure seen during Next().
+	// (conn gates this on OnClose being called). Report any awaited statement-close
+	// failure separately from an iteration failure, as on Thrift.
 	if r.callbacks != nil && r.callbacks.OnClose != nil {
-		r.callbacks.OnClose(time.Since(closeStart).Milliseconds(), r.chunkCount, r.iterationErr, nil)
+		r.callbacks.OnClose(time.Since(closeStart).Milliseconds(), r.chunkCount, r.iterationErr, closeErr)
 	}
 	klogCtx(r.ctx, "kernelRows closed")
-	return nil
+	return closeErr
 }
 
 // Next fills dest with the next row's values, advancing across batches. Returns
@@ -301,7 +303,7 @@ func (r *kernelRows) nextBatch() error {
 	var carr C.struct_ArrowArray
 	var csch C.struct_ArrowSchema
 	probePending := false
-	if err := call(func() C.KernelStatusCode {
+	if err := callWithContextID(r.op.callContextID, func() C.KernelStatusCode {
 		var ready C.bool
 		status := C.kernel_result_stream_try_next_batch(r.stream, &ready, &carr, &csch)
 		if status != C.KernelStatusCode_Success || bool(ready) {
@@ -314,7 +316,7 @@ func (r *kernelRows) nextBatch() error {
 		return C.kernel_result_stream_next_batch(r.stream, &carr, &csch)
 	}); err != nil {
 		r.op.backend.evictIfSessionFatal(err)
-		return fmt.Errorf("kernel: next_batch: %w", toStatementError(err))
+		return fmt.Errorf("kernel: next_batch: %w", r.op.backend.external.wrapProviderFailure(toStatementError(err)))
 	}
 	if probePending {
 		return io.ErrNoProgress

@@ -38,7 +38,9 @@ import "C"
 import (
 	"context"
 	"fmt"
+	"io/fs"
 	"runtime"
+	"syscall"
 	"unsafe"
 
 	"github.com/databricks/databricks-sql-go/v2/driverctx"
@@ -132,8 +134,28 @@ func initKernelLogging() {
 // observe the wrong thread's buffer. LockOSThread pins the goroutine to its OS
 // thread across the call and its error read, closing that window.
 func call(fn func() C.KernelStatusCode) error {
+	return callWithContextID(0, fn)
+}
+
+// callWithContext pins the thread while the kernel snapshots the ID and while
+// lastError reads its thread-local buffer. A late callback sees no registered
+// context after this function returns, rather than another call's context.
+func callWithContext(ctx context.Context, fn func() C.KernelStatusCode) error {
+	if ctx == nil {
+		return callWithContextID(0, fn)
+	}
+	id := registerCallContext(ctx)
+	defer removeCallContext(id)
+	return callWithContextID(id, fn)
+}
+
+func callWithContextID(id uint64, fn func() C.KernelStatusCode) error {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
+	if id != 0 {
+		C.kernel_set_call_context(C.uint64_t(id))
+		defer C.kernel_set_call_context(0)
+	}
 	st := fn()
 	if st == C.KernelStatusCode_Success {
 		return nil
@@ -146,9 +168,11 @@ func call(fn func() C.KernelStatusCode) error {
 // id has been observed yet (the window before the execute POST returns), and
 // true once the cancel RPC goes out — which is the watcher's cue to stop
 // re-firing.
-func fireCancel(canceller *C.kernel_statement_canceller_t) bool {
+func fireCancel(ctx context.Context, canceller *C.kernel_statement_canceller_t) bool {
 	var dispatched C.bool
-	C.kernel_statement_canceller_cancel(canceller, &dispatched)
+	_ = callWithContext(context.WithoutCancel(ctx), func() C.KernelStatusCode {
+		return C.kernel_statement_canceller_cancel(canceller, &dispatched)
+	})
 	return bool(dispatched)
 }
 
@@ -177,6 +201,15 @@ func lastError(code C.KernelStatusCode) *KernelError {
 	}
 	if e.query_id != nil {
 		ke.QueryID = C.GoString(e.query_id)
+	}
+	ke.ErrorCode = C.GoString(C.kernel_get_last_error_code())
+	if osError := C.kernel_get_last_error_local_os_error(); osError != 0 {
+		// The kernel reports the OS error number and path, not the failed call.
+		ke.cause = &fs.PathError{
+			Op:   "volume transfer",
+			Path: C.GoString(C.kernel_get_last_error_local_path()),
+			Err:  syscall.Errno(osError),
+		}
 	}
 	klog("kernel error: code=%d sqlstate=%q vendor=%d http=%d retryable=%v msg=%q",
 		ke.Code, ke.SQLState, ke.VendorCode, ke.HTTPStatus, ke.Retryable, ke.Message)
