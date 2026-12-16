@@ -539,6 +539,16 @@ func WithCloudFetch(useCloudFetch bool) ConnOption {
 	}
 }
 
+// WithLz4Compression requests LZ4-compressed Arrow results on the Thrift backend
+// when supported by the server. Default is false. Both CloudFetch files and
+// inline Arrow batches are decoded according to the server's result metadata.
+// This option has no effect on the kernel backend, which manages compression.
+func WithLz4Compression(enabled bool) ConnOption {
+	return func(c *config.Config) {
+		c.UseLz4Compression = enabled
+	}
+}
+
 // WithMaxDownloadThreads sets up maximum download threads for cloud fetch.
 // When unset, Thrift defaults to 10 and the kernel defaults to 16.
 // An explicit value <= 0 logs a warning and uses 10.

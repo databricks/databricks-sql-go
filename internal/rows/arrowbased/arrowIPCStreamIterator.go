@@ -203,8 +203,9 @@ func (ri *arrowIPCStreamIterator) fetchNextData() error {
 // Create a new IPC stream iterator from a page of the result set
 func (ri *arrowIPCStreamIterator) newIPCStreamIterator(fr *cli_service.TFetchResultsResp) (IPCStreamIterator, error) {
 	rowSet := fr.Results
+	cfg := configForResult(&ri.cfg, fr.ResultSetMetadata)
 	if len(rowSet.ResultLinks) > 0 {
-		return NewCloudIPCStreamIterator(ri.ctx, rowSet.ResultLinks, rowSet.StartRowOffset, &ri.cfg, nil)
+		return NewCloudIPCStreamIterator(ri.ctx, rowSet.ResultLinks, rowSet.StartRowOffset, cfg, nil)
 	} else {
 		if len(ri.arrowSchemaBytes) == 0 && ri.loadSchema != nil && fr.ResultSetMetadata != nil {
 			schemaBytes, err := GetArrowSchemaBytes(ri.ctx, fr.ResultSetMetadata, ri.cfg.ArrowConfig)
@@ -213,6 +214,6 @@ func (ri *arrowIPCStreamIterator) newIPCStreamIterator(fr *cli_service.TFetchRes
 			}
 			ri.arrowSchemaBytes = schemaBytes
 		}
-		return NewLocalIPCStreamIterator(ri.ctx, rowSet.ArrowBatches, rowSet.StartRowOffset, ri.arrowSchemaBytes, &ri.cfg)
+		return NewLocalIPCStreamIterator(ri.ctx, rowSet.ArrowBatches, rowSet.StartRowOffset, ri.arrowSchemaBytes, cfg)
 	}
 }
