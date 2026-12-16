@@ -504,6 +504,13 @@ func ParseDSN(dsn string) (UserConfig, error) {
 	}
 
 	// Cloud Fetch parameters
+	if useLz4Compression, ok, err := params.extractAsBool("useLz4Compression"); ok {
+		if err != nil {
+			return UserConfig{}, err
+		}
+		ucfg.UseLz4Compression = useLz4Compression
+	}
+
 	if useCloudFetch, ok, err := params.extractAsBool("useCloudFetch"); ok {
 		if err != nil {
 			return UserConfig{}, err
