@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"net/url"
 	"strconv"
 	"strings"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/databricks/databricks-sql-go/v2/auth/noop"
 	"github.com/databricks/databricks-sql-go/v2/auth/pat"
+	"github.com/databricks/databricks-sql-go/v2/auth/tokenprovider"
 	dbsqlerr "github.com/databricks/databricks-sql-go/v2/errors"
 	"github.com/databricks/databricks-sql-go/v2/internal/backend/kernel"
 	"github.com/databricks/databricks-sql-go/v2/internal/client"
@@ -88,10 +90,8 @@ func validateKernelConfigContext(ctx context.Context, cfg *config.Config) (kerne
 		return kernel.Auth{}, fmt.Errorf("databricks: a custom WithTransport (RoundTripper) is %w "+
 			"(the kernel uses its own HTTP stack); use the default (Thrift) backend", dbsqlerr.ErrNotSupportedByKernel)
 	}
-	// Auth: resolve the kernel auth form (PAT / OAuth M2M / U2M) off cfg.Authenticator,
-	// the single source of truth. resolveKernelAuth rejects unsupported authenticators
-	// loudly so the failure names the cause instead of surfacing as an opaque
-	// Unauthenticated.
+	// Auth: resolve the kernel auth form (PAT / OAuth M2M / U2M / External) off
+	// cfg.Authenticator, the single source of truth.
 	kauth, err := resolveKernelAuthContext(ctx, cfg)
 	if err != nil {
 		return kernel.Auth{}, err
@@ -407,22 +407,20 @@ func resolveKernelProxy(cfg *config.Config, kc *kernel.Config) error {
 // satisfy structurally:
 //   - implements M2MCredentialsProvider → M2M (client id + secret)
 //   - implements U2MCredentialsProvider → U2M (browser/PKCE; kernel-owned flow)
-//   - federated token provider          → PAT resolved once from the provider
 //   - PAT / nil / noop                  → PAT (from AccessToken or a *pat.PATAuth)
-//   - anything else                     → rejected loudly (token-provider / external
-//     / static), so the failure names the cause instead of surfacing as
-//     an opaque Unauthenticated.
-func resolveKernelAuthContext(ctx context.Context, cfg *config.Config) (kernel.Auth, error) {
+//   - federated token provider → External with kernel-managed federation
+//   - anything else (custom authenticator, token-provider / external / static) →
+//     External: the kernel calls Authenticate on a throwaway request.
+func resolveKernelAuthContext(_ context.Context, cfg *config.Config) (kernel.Auth, error) {
 	switch a := cfg.Authenticator.(type) {
-	case *federatedTokenAuthenticator:
-		token, err := a.provider.GetToken(ctx)
-		if err != nil {
-			return kernel.Auth{}, fmt.Errorf("databricks: failed to get a federated token for the kernel backend: %w", err)
-		}
-		if token == nil || token.AccessToken == "" {
-			return kernel.Auth{}, errors.New("databricks: the federated token provider returned an empty token")
-		}
-		return kernel.Auth{Mode: kernel.AuthPAT, Token: token.AccessToken, ClientID: a.clientID}, nil
+	case *federatedAuthenticator:
+		return kernel.Auth{
+			Mode:               kernel.AuthExternal,
+			Authenticator:      tokenprovider.NewAuthenticator(a.base),
+			RequestURL:         kernelRequestURL(cfg),
+			ExternalFederation: true,
+			FederationClientID: a.clientID,
+		}, nil
 	case kernel.M2MCredentialsProvider:
 		clientID, clientSecret := a.M2MCredentials()
 		return kernel.Auth{Mode: kernel.AuthM2M, ClientID: clientID, ClientSecret: clientSecret, Scopes: a.M2MScopes()}, nil
@@ -469,16 +467,35 @@ func resolveKernelAuthContext(ctx context.Context, cfg *config.Config) (kernel.A
 		}
 		return kernel.Auth{Mode: kernel.AuthPAT, Token: token}, nil
 	default:
-		// Unsupported authenticator: wrap ErrNotSupportedByKernel so a caller can
-		// detect the "kernel can't honor this auth" case with errors.Is and fall back
-		// to the default backend, rather than substring-matching this message. This is
-		// the same contract every other unsupported kernel option in this file follows
-		// and that doc.go advertises. (The empty-PAT case above is intentionally NOT
-		// wrapped — a missing token is misconfiguration to fix, not a feature the
-		// kernel can't honor.)
-		return kernel.Auth{}, fmt.Errorf("databricks: this authenticator is %w; "+
-			"PAT (WithAccessToken) and OAuth M2M/U2M (WithClientCredentials / authType) are supported, but "+
-			"custom token-provider and external/static authenticators are not — "+
-			"use PAT/OAuth or the default (Thrift) backend", dbsqlerr.ErrNotSupportedByKernel)
+		return kernel.Auth{
+			Mode:          kernel.AuthExternal,
+			Authenticator: a,
+			RequestURL:    kernelRequestURL(cfg),
+		}, nil
 	}
+}
+
+// kernelRequestURL is the URL an external authenticator sees for each kernel
+// request: the Thrift endpoint URL (the kernel always connects over https). A
+// non-default port already written in the host wins over cfg.Port, as in the
+// kernel, so it is not appended a second time.
+func kernelRequestURL(cfg *config.Config) string {
+	// The kernel treats a port of 0 as unset and dials 443, so the URL says 443 too.
+	port := cfg.Port
+	if port == 0 {
+		port = 443
+	}
+	host := cfg.Host
+	if h, p, err := net.SplitHostPort(host); err == nil {
+		if p != "443" {
+			return "https://" + host + cfg.HTTPPath
+		}
+		return "https://" + net.JoinHostPort(h, strconv.Itoa(port)) + cfg.HTTPPath
+	}
+	// WithServerHostname may supply a bracketed IPv6 literal without a port;
+	// JoinHostPort adds its own brackets, so remove the existing pair first.
+	if strings.HasPrefix(host, "[") && strings.HasSuffix(host, "]") {
+		host = host[1 : len(host)-1]
+	}
+	return "https://" + net.JoinHostPort(host, strconv.Itoa(port)) + cfg.HTTPPath
 }

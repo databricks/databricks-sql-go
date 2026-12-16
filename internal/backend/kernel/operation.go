@@ -11,6 +11,7 @@ import "C"
 import (
 	"context"
 	"database/sql/driver"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"sync"
@@ -35,8 +36,9 @@ import (
 //     client-timeout path, let an in-flight cancel finish in the background so
 //     it cannot extend the client deadline
 //
-// Binds any query parameters (bindParams) before executing; staging statements
-// are rejected up front by Execute, so none reach here.
+// Binds any query parameters (bindParams) before executing. With staging paths on
+// ctx it also sets them as the statement's Volume directories, so the kernel runs
+// the file transfer of a Volume PUT, GET or REMOVE inside execute.
 func (k *KernelBackend) execute(ctx context.Context, req backend.ExecRequest) (backend.Operation, error) {
 	// Log the SQL length, not the text: query bodies can carry PII/secrets in
 	// WHERE/INSERT/SET, and this goes to stderr. Matches the driver's own
@@ -113,6 +115,21 @@ func (k *KernelBackend) execute(ctx context.Context, req backend.ExecRequest) (b
 		}
 	}
 
+	stagingPaths := driverctx.StagingPathsFromContext(ctx)
+	if len(stagingPaths) != 0 {
+		encoded, _ := json.Marshal(stagingPaths)
+		paths := newCStr(string(encoded))
+		err := call(func() C.KernelStatusCode {
+			return C.kernel_statement_set_volume_allowed_paths(stmt, paths.c)
+		})
+		paths.free()
+		if err != nil {
+			C.kernel_statement_close(stmt)
+			k.evictIfSessionFatal(err)
+			return &kernelOp{}, fmt.Errorf("kernel: set_volume_allowed_paths: %w", toStatementError(err))
+		}
+	}
+
 	// Detached canceller, obtained before execute so it observes the server
 	// statement id the moment execute publishes it. Non-fatal on failure: proceed
 	// without cancellation rather than failing the query.
@@ -165,7 +182,7 @@ func (k *KernelBackend) execute(ctx context.Context, req backend.ExecRequest) (b
 			klogCtx(ctx, "ctx.Done (%v) → firing canceller (with retry until dispatched)", ctx.Err())
 			ticker := time.NewTicker(250 * time.Millisecond)
 			defer ticker.Stop()
-			if fireCancel(canceller) {
+			if fireCancel(ctx, canceller) {
 				klogCtx(ctx, "cancel dispatched on first fire")
 				return
 			}
@@ -174,7 +191,7 @@ func (k *KernelBackend) execute(ctx context.Context, req backend.ExecRequest) (b
 				case <-done:
 					return
 				case <-ticker.C:
-					if fireCancel(canceller) {
+					if fireCancel(ctx, canceller) {
 						klogCtx(ctx, "cancel dispatched, watcher stopping")
 						return
 					}
@@ -186,7 +203,26 @@ func (k *KernelBackend) execute(ctx context.Context, req backend.ExecRequest) (b
 	// The one blocking call. inline vs CloudFetch and long-query polling are all
 	// resolved inside the kernel; Go just waits here.
 	var exec *C.kernel_executed_statement_t
-	execErr := callStatementExecute(stmt, clientQueryTimeoutMs, &exec)
+	callContextID := registerCallContext(ctx)
+	var resultsCtx context.Context
+	var resultsCancel context.CancelFunc
+	defer func() {
+		if callContextID != 0 {
+			if resultsCancel != nil {
+				resultsCancel()
+			}
+			removeCallContext(callContextID)
+		}
+	}()
+	execErr := callStatementExecuteID(callContextID, stmt, clientQueryTimeoutMs, &exec)
+	if execErr == nil {
+		resultsCtx, resultsCancel = detachedResultsContext(ctx)
+		// Reader tasks capture this ID during execute. Rebind it before returning so
+		// later result fetches keep values but not caller cancellation. A provider
+		// already running at this boundary still holds the execute request context.
+		// If it fails, inline prefetch surfaces a sticky error without auth retry.
+		callContexts.Store(callContextID, resultsCtx)
+	}
 
 	// Preserve the legacy join contract when no client timeout was configured.
 	// On the timeout-aware path the watcher owns the canceller and may outlive
@@ -197,7 +233,8 @@ func (k *KernelBackend) execute(ctx context.Context, req backend.ExecRequest) (b
 		}
 	})
 
-	op := &kernelOp{backend: k, stmt: stmt, location: k.cfg.Location, decimalAsFloat: k.cfg.DecimalAsFloat}
+	op := &kernelOp{backend: k, stmt: stmt, location: k.cfg.Location, decimalAsFloat: k.cfg.DecimalAsFloat,
+		volumeTransfer: len(stagingPaths) != 0}
 	if execErr != nil {
 		// A session-fatal status (expired token, dropped/unavailable session) means
 		// this conn is unusable: evict it so the pool doesn't hand it out again. This
@@ -222,16 +259,18 @@ func (k *KernelBackend) execute(ctx context.Context, req backend.ExecRequest) (b
 		// sqlstate/queryId, the one handle to what actually went wrong server-side.
 		if ctx.Err() != nil {
 			klogCtx(ctx, "Execute failed under cancelled ctx: kernelErr=%v ctxErr=%v", execErr, ctx.Err())
-			op.close()
-			return op, fmt.Errorf("kernel: execute cancelled: %w (kernel error: %w)", ctx.Err(), toStatementError(execErr))
+			op.close(false)
+			return op, fmt.Errorf("kernel: execute cancelled: %w (kernel error: %w)", ctx.Err(), k.external.wrapProviderFailure(toStatementError(execErr)))
 		}
 		klogCtx(ctx, "Execute failed: %v", execErr)
 		// We still return the PLAIN error (toStatementError, never ErrBadConn), so the
 		// conn is discarded without database/sql re-running the statement.
-		op.close()
-		return op, fmt.Errorf("kernel: execute: %w", toStatementError(execErr))
+		op.close(false)
+		return op, fmt.Errorf("kernel: execute: %w", k.external.wrapProviderFailure(toStatementError(execErr)))
 	}
 	op.exec = exec
+	op.callContextID, op.resultsCtx, op.resultsCancel = callContextID, resultsCtx, resultsCancel
+	callContextID = 0 // The operation now owns the registered context.
 	// Capture the modified-row count and server query id now, while exec is live —
 	// the operation is closed (nulling exec) before these are read on the
 	// ExecContext path, and the query-id pointer is only valid while exec lives.
@@ -261,21 +300,29 @@ func finishCancelWatcher(done chan struct{}, wg *sync.WaitGroup, detached bool, 
 	free()
 }
 
-// callStatementExecute keeps the compatibility split explicit: nil invokes the
+// detachedResultsContext returns a cancelable context that keeps ctx's values but
+// not its cancellation. Returning the cancel func from a helper keeps vet's
+// lostcancel check from flagging the execute error paths, which never use it.
+func detachedResultsContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithCancel(context.WithoutCancel(ctx))
+}
+
+// callStatementExecuteID keeps the compatibility split explicit: nil invokes the
 // legacy API (and its existing 600s polling ceiling), while every configured
 // value invokes the timeout-aware API. In particular, timeoutMs==0 means
 // unlimited execution; it must not fall back to the legacy function.
-func callStatementExecute(
+func callStatementExecuteID(
+	callContextID uint64,
 	stmt *C.kernel_statement_t,
 	timeoutMs *uint64,
 	out **C.kernel_executed_statement_t,
 ) error {
 	if timeoutMs == nil {
-		return call(func() C.KernelStatusCode {
+		return callWithContextID(callContextID, func() C.KernelStatusCode {
 			return C.kernel_statement_execute(stmt, out)
 		})
 	}
-	return call(func() C.KernelStatusCode {
+	return callWithContextID(callContextID, func() C.KernelStatusCode {
 		return C.kernel_statement_execute_with_timeout_ms(stmt, C.uint64_t(*timeoutMs), out)
 	})
 }
@@ -285,7 +332,7 @@ func callStatementExecute(
 // observable in the kernel's InvalidArgument message.
 func tryStatementExecuteRoute(timeoutMs *uint64) error {
 	var out *C.kernel_executed_statement_t
-	return callStatementExecute(nil, timeoutMs, &out)
+	return callStatementExecuteID(0, nil, timeoutMs, &out)
 }
 
 // bindParams binds the driver's backend.Param list onto the statement via the
@@ -327,10 +374,13 @@ type kernelOp struct {
 	// backend is the owning connection's backend, held so a session-fatal error on
 	// the result-read path can evict the conn (markSessionDead), mirroring how the
 	// Thrift thriftOperation holds its *Backend.
-	backend *KernelBackend
-	stmt    *C.kernel_statement_t
-	exec    *C.kernel_executed_statement_t
-	closed  bool
+	backend       *KernelBackend
+	stmt          *C.kernel_statement_t
+	exec          *C.kernel_executed_statement_t
+	closed        bool
+	callContextID uint64
+	resultsCtx    context.Context
+	resultsCancel context.CancelFunc
 	// affectedRows caches the raw C ABI count (-1 when unknown) before close nulls exec.
 	affectedRows int64
 	// statementID is the server query id, captured at execute time. Cached (not
@@ -344,6 +394,9 @@ type kernelOp struct {
 	// decimalAsFloat scans top-level DECIMAL to lossy float64 instead of exact
 	// string (from Config.DecimalAsFloat). Carried onto the rows.
 	decimalAsFloat bool
+	// volumeTransfer is set when the statement carried Volume directories, so the
+	// kernel already ran the transfer of a Volume statement.
+	volumeTransfer bool
 }
 
 var _ backend.Operation = (*kernelOp)(nil)
@@ -373,39 +426,48 @@ func (o *kernelOp) Results(ctx context.Context, callbacks *dbsqlrows.TelemetryCa
 		return nil, fmt.Errorf("kernel: no executed statement")
 	}
 	var stream *C.kernel_result_stream_t
-	if err := call(func() C.KernelStatusCode {
+	if err := callWithContextID(o.callContextID, func() C.KernelStatusCode {
 		return C.kernel_executed_statement_get_result_stream(o.exec, &stream)
 	}); err != nil {
 		// No Rows is returned to own teardown, and the query path does not call
 		// Operation.Close on a Results error — so close the handles here to avoid
 		// leaking the statement / executed handle (and its server operation).
 		o.backend.evictIfSessionFatal(err)
-		o.close()
-		return nil, fmt.Errorf("kernel: get_result_stream: %w", toStatementError(err))
+		o.close(true)
+		return nil, fmt.Errorf("kernel: get_result_stream: %w", o.backend.external.wrapProviderFailure(toStatementError(err)))
 	}
 	return newKernelRows(ctx, o, stream, callbacks)
 }
 
-// IsStaging reports whether this is a staging (PUT/GET/REMOVE) operation. Always
-// false on the kernel path: staging statements are rejected up front in
-// Execute (isStagingStatement), so no kernelOp is ever produced for one — there
-// is nothing for conn.execStagingOperation to act on here.
-func (o *kernelOp) IsStaging(ctx context.Context) (bool, error) { return false, nil }
+// IsStaging reports a Volume PUT, GET or REMOVE that ran without staging paths on
+// ctx, so no file moved; conn.execStagingOperation then reports the missing
+// staging context, as on Thrift.
+func (o *kernelOp) IsStaging(ctx context.Context) (bool, error) {
+	if o.exec == nil || o.volumeTransfer {
+		return false, nil
+	}
+	var marked C.bool
+	err := call(func() C.KernelStatusCode {
+		return C.kernel_executed_statement_is_volume_operation(o.exec, &marked)
+	})
+	return bool(marked), err
+}
 
 // Close best-effort closes the executed statement and its statement handle. It is
 // idempotent (a second call, or a call after Rows.Close already tore the
 // operation down, is a no-op) per the backend.Operation contract. closed reports
 // whether a close was actually issued.
 func (o *kernelOp) Close(ctx context.Context) (bool, error) {
-	return o.close(), nil
+	return o.close(false)
 }
 
 // close is the shared idempotent teardown used by both Operation.Close and
 // Rows.Close. Closing the executed handle first, then the statement, matches the
-// C ABI teardown order (result stream is closed by Rows before this runs).
-func (o *kernelOp) close() bool {
+// C ABI teardown order (result stream is closed by Rows before this runs). Waiting
+// reports the server close error after releasing the query context and handles.
+func (o *kernelOp) close(wait bool) (bool, error) {
 	if o.closed {
-		return false
+		return false, nil
 	}
 	o.closed = true
 	// Report closed=true only when there was actually a handle to tear down. A
@@ -415,16 +477,35 @@ func (o *kernelOp) close() bool {
 	// the server. Matches the backend.Operation contract (closed=false when the
 	// operation had no handle) and the Thrift backend's !hasHandle() behavior.
 	didClose := o.exec != nil || o.stmt != nil
+	var closeErr error
 	if o.exec != nil {
-		C.kernel_executed_statement_close(o.exec)
+		if wait {
+			// Await the server close while the query context is still registered.
+			closeErr = callWithContextID(o.callContextID, func() C.KernelStatusCode {
+				return C.kernel_executed_statement_close_wait(o.exec)
+			})
+		} else {
+			C.kernel_executed_statement_close(o.exec)
+		}
 		o.exec = nil
+	}
+	if o.resultsCancel != nil {
+		o.resultsCancel()
+	}
+	if o.callContextID != 0 {
+		removeCallContext(o.callContextID)
+		o.callContextID = 0
 	}
 	if o.stmt != nil {
 		C.kernel_statement_close(o.stmt)
 		o.stmt = nil
 	}
 	klog("kernelOp closed (didClose=%v)", didClose)
-	return didClose
+	if closeErr != nil {
+		o.backend.evictIfSessionFatal(closeErr)
+		return didClose, fmt.Errorf("kernel: close: %w", o.backend.external.wrapProviderFailure(toStatementError(closeErr)))
+	}
+	return didClose, nil
 }
 
 // ExecutionError wraps cause as the driver's execution error so it satisfies the
