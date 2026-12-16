@@ -1,8 +1,10 @@
 package dbsql
 
 import (
+	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"database/sql/driver"
 	"encoding/json"
@@ -1183,11 +1185,12 @@ func TestE2ECloudFetchExactRowCount(t *testing.T) {
 	require.Equal(t, int64(wantRows), rowCount, "CloudFetch must surface exactly the requested rows, with no Arrow padding")
 }
 
-// cloudDownloadCounter counts requests sent to hosts other than the warehouse,
-// i.e. CloudFetch presigned-URL downloads.
+// cloudDownloadCounter counts CloudFetch GETs and detects LZ4 frame headers
+// without consuming bytes from the response body.
 type cloudDownloadCounter struct {
 	warehouseHost string
 	downloads     atomic.Int64
+	lz4Downloads  atomic.Int64
 }
 
 // newCloudDownloadCounter accepts the hostname forms WithServerHostname does
@@ -1201,10 +1204,96 @@ func newCloudDownloadCounter(serverHostname string) *cloudDownloadCounter {
 }
 
 func (c *cloudDownloadCounter) RoundTrip(req *http.Request) (*http.Response, error) {
-	if !strings.EqualFold(req.URL.Hostname(), c.warehouseHost) {
+	cloud := req.Method == http.MethodGet && !strings.EqualFold(req.URL.Hostname(), c.warehouseHost)
+	if cloud {
 		c.downloads.Add(1)
 	}
-	return http.DefaultTransport.RoundTrip(req)
+	resp, err := http.DefaultTransport.RoundTrip(req)
+	if err != nil || !cloud || resp.StatusCode != http.StatusOK {
+		return resp, err
+	}
+	reader := bufio.NewReader(resp.Body)
+	prefix, _ := reader.Peek(4)
+	if bytes.Equal(prefix, []byte{0x04, 0x22, 0x4d, 0x18}) {
+		c.lz4Downloads.Add(1)
+	}
+	resp.Body = struct {
+		io.Reader
+		io.Closer
+	}{reader, resp.Body}
+	return resp, nil
+}
+
+func TestCloudDownloadCounterPreservesBody(t *testing.T) {
+	for name, payload := range map[string][]byte{
+		"lz4":   {0x04, 0x22, 0x4d, 0x18, 1, 2, 3},
+		"arrow": []byte("ARROW1"),
+		"short": {1, 2},
+		"empty": {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = w.Write(payload)
+			}))
+			defer server.Close()
+			counter := newCloudDownloadCounter("warehouse.example.com")
+			resp, err := (&http.Client{Transport: counter}).Get(server.URL)
+			require.NoError(t, err)
+			defer resp.Body.Close() //nolint:errcheck
+			body, err := io.ReadAll(resp.Body)
+			require.NoError(t, err)
+			require.Equal(t, payload, body)
+			require.Equal(t, int64(1), counter.downloads.Load())
+			if name == "lz4" {
+				require.Equal(t, int64(1), counter.lz4Downloads.Load())
+			} else {
+				require.Zero(t, counter.lz4Downloads.Load())
+			}
+		})
+	}
+}
+
+func TestE2ECloudFetchLz4Compression(t *testing.T) {
+	host, httpPath, token := pecoTestingCreds(t)
+	const wantRows = 300000
+	for _, enabled := range []bool{false, true} {
+		t.Run(fmt.Sprintf("enabled=%t", enabled), func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+			defer cancel()
+			transport := newCloudDownloadCounter(host)
+			connector, err := NewConnector(
+				WithServerHostname(host), WithPort(443), WithHTTPPath(httpPath), WithAccessToken(token),
+				WithTransport(transport), WithLz4Compression(enabled),
+			)
+			require.NoError(t, err)
+			db := sql.OpenDB(connector)
+			defer db.Close() //nolint:errcheck
+			rows, err := db.QueryContext(ctx, fmt.Sprintf("SELECT id, sha2(CAST(id AS STRING), 256) AS pad FROM range(%d)", wantRows))
+			require.NoError(t, err)
+			defer rows.Close() //nolint:errcheck
+			var count int
+			var sum int64
+			for rows.Next() {
+				var id int64
+				var text string
+				require.NoError(t, rows.Scan(&id, &text))
+				wantText := fmt.Sprintf("%x", sha256.Sum256([]byte(strconv.FormatInt(id, 10))))
+				require.Equal(t, wantText, text)
+				count++
+				sum += id
+			}
+			require.NoError(t, rows.Err())
+			require.Equal(t, wantRows, count)
+			require.Equal(t, int64(wantRows)*(wantRows-1)/2, sum)
+			require.Positive(t, transport.downloads.Load(), "expected CloudFetch downloads")
+			if enabled {
+				require.Equal(t, transport.downloads.Load(), transport.lz4Downloads.Load(), "expected LZ4-framed response bodies")
+			} else {
+				require.Zero(t, transport.lz4Downloads.Load())
+			}
+			t.Logf("downloads=%d LZ4-framed=%d rows=%d", transport.downloads.Load(), transport.lz4Downloads.Load(), count)
+		})
+	}
 }
 
 func TestCloudDownloadCounterIgnoresWarehouseHost(t *testing.T) {
@@ -1227,7 +1316,7 @@ func TestCloudDownloadCounterIgnoresWarehouseHost(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.serverHostname, func(t *testing.T) {
 			counter := newCloudDownloadCounter(tc.serverHostname)
-			resp, err := (&http.Client{Transport: counter}).Post(server.URL, "application/x-thrift", nil)
+			resp, err := (&http.Client{Transport: counter}).Get(server.URL)
 			require.NoError(t, err)
 			require.NoError(t, resp.Body.Close())
 			assert.Equal(t, tc.wantDownloads, counter.downloads.Load())
