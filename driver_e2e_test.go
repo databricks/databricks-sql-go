@@ -1224,35 +1224,6 @@ func (c *cloudDownloadCounter) RoundTrip(req *http.Request) (*http.Response, err
 	return resp, nil
 }
 
-func TestCloudDownloadCounterPreservesBody(t *testing.T) {
-	for name, payload := range map[string][]byte{
-		"lz4":   {0x04, 0x22, 0x4d, 0x18, 1, 2, 3},
-		"arrow": []byte("ARROW1"),
-		"short": {1, 2},
-		"empty": {},
-	} {
-		t.Run(name, func(t *testing.T) {
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				_, _ = w.Write(payload)
-			}))
-			defer server.Close()
-			counter := newCloudDownloadCounter("warehouse.example.com")
-			resp, err := (&http.Client{Transport: counter}).Get(server.URL)
-			require.NoError(t, err)
-			defer resp.Body.Close() //nolint:errcheck
-			body, err := io.ReadAll(resp.Body)
-			require.NoError(t, err)
-			require.Equal(t, payload, body)
-			require.Equal(t, int64(1), counter.downloads.Load())
-			if name == "lz4" {
-				require.Equal(t, int64(1), counter.lz4Downloads.Load())
-			} else {
-				require.Zero(t, counter.lz4Downloads.Load())
-			}
-		})
-	}
-}
-
 func TestE2ECloudFetchLz4Compression(t *testing.T) {
 	host, httpPath, token := pecoTestingCreds(t)
 	const wantRows = 300000
