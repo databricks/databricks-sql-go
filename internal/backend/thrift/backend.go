@@ -11,6 +11,7 @@ package thrift
 import (
 	"context"
 	"fmt"
+	"io"
 	"net/http"
 	"time"
 
@@ -142,6 +143,12 @@ func (b *Backend) CloseSession(ctx context.Context) error {
 	})
 	if err != nil {
 		debuglog.Logf(ctx, "thrift.Backend.CloseSession", "CloseSession failed: %v", err)
+	}
+	// The session sends no more requests: close the transport, which closes the CloseSession response's body.
+	if c, ok := b.client.(io.Closer); ok {
+		if cerr := c.Close(); cerr != nil {
+			debuglog.Logf(ctx, "thrift.Backend.CloseSession", "closing the Thrift transport failed: %v", cerr)
+		}
 	}
 	return err
 }
