@@ -42,6 +42,7 @@ var kernelExperimentalFieldDisposition = map[string]string{
 	"DecimalAsFloat":          "forwarded", // kernel.Config.DecimalAsFloat → kernelOp → arrowscan (client-side scan choice)
 	"EnableGeoSpatialSupport": "forwarded", // set_enable_geospatial_support; false is preserved via pointer
 	"TokenCacheEnabled":       "forwarded", // set_u2m_token_cache_config (enabled, nil passphrase)
+	"TokenStore":              "forwarded", // set_u2m_token_store (U2M only; validated against the auth mode)
 }
 
 func TestKernelExperimentalFieldsClassified(t *testing.T) {
@@ -106,6 +107,9 @@ func TestWithKernelTLSOptionsSetExperimental(t *testing.T) {
 		}},
 		{"token cache", WithTokenCache(true), func(k *config.KernelExperimentalConfig) bool {
 			return k.TokenCacheEnabled
+		}},
+		{"token store", WithTokenStore(stubTokenStore{}), func(k *config.KernelExperimentalConfig) bool {
+			return k.TokenStore == (stubTokenStore{})
 		}},
 	}
 	for _, c := range cases {

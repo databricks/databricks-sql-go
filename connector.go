@@ -17,6 +17,7 @@ import (
 	"github.com/databricks/databricks-sql-go/v2/auth/oauth/m2m"
 	"github.com/databricks/databricks-sql-go/v2/auth/pat"
 	"github.com/databricks/databricks-sql-go/v2/auth/tokenprovider"
+	"github.com/databricks/databricks-sql-go/v2/auth/tokenstore"
 	"github.com/databricks/databricks-sql-go/v2/driverctx"
 	dbsqlerr "github.com/databricks/databricks-sql-go/v2/errors"
 	"github.com/databricks/databricks-sql-go/v2/internal/backend"
@@ -903,6 +904,30 @@ func WithKernelMaxChunksInMemory(n int) ConnOption {
 func WithTokenCache(enabled bool) ConnOption {
 	return func(c *config.Config) {
 		kernelExperimental(c).TokenCacheEnabled = enabled
+	}
+}
+
+// WithTokenStore keeps the kernel's U2M OAuth tokens in store instead of the
+// kernel's encrypted disk cache, so the application controls where refresh tokens
+// are kept. The kernel loads a token before any browser login and before each
+// refresh, and saves it after each login and refresh. Two connections that share a
+// store reuse each other's refreshed tokens. A nil store is ignored, so the default
+// cache stays in effect.
+//
+// Load errors count as a miss, and Save errors are logged and ignored, so a store
+// never fails a connection. See the tokenstore package for the contract.
+//
+// EXPERIMENTAL, kernel-only: the default (Thrift) backend rejects this at connect
+// with ErrRequiresKernelBackend. It is U2M-only: with PAT, M2M or an external
+// authenticator, connect fails with ErrInvalidKernelConfig.
+func WithTokenStore(store tokenstore.TokenStore) ConnOption {
+	return func(c *config.Config) {
+		// A nil store is a no-op. Returning before kernelExperimental keeps it from
+		// opting the connection into the kernel-only options.
+		if store == nil {
+			return
+		}
+		kernelExperimental(c).TokenStore = store
 	}
 }
 

@@ -324,12 +324,12 @@ On the read path, context cancellation is honored at result-batch boundaries, no
 mid-fetch: an in-flight CloudFetch batch runs to completion before the cancel takes
 effect.
 
-OAuth token caching and HTTP client reuse are inherited from the kernel and need no
-driver configuration: the kernel caches U2M tokens on disk
-(~/.config/databricks-sql-kernel/oauth/, with refresh-token lifecycle) and M2M
-tokens in-memory with background refresh, and reuses a single pooled HTTP client per
-session across the control-plane, CloudFetch, and auth-refresh calls. There is no
-driver-side cache or pool knob because these live below the C ABI.
+OAuth token caching and HTTP client reuse are inherited from the kernel. The kernel
+caches U2M tokens on disk (~/.config/databricks-sql-kernel/oauth/, with refresh-token
+lifecycle) unless WithTokenStore supplies a store of your own (kernel backend only).
+M2M tokens are cached in memory with background refresh, and a single pooled HTTP client
+is reused per session across the control-plane, CloudFetch, and auth-refresh calls.
+There is no driver-side cache or pool knob because these live below the C ABI.
 
 # Programmatically Retrieving Connection and Query Id
 

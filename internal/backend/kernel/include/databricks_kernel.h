@@ -715,6 +715,65 @@ KernelStatusCode kernel_session_config_set_u2m_token_cache_config(KernelSessionC
                                                                   bool enabled,
                                                                   const char* passphrase);
 
+/* Result slot a U2M token-store callback fills. A load returns a stored token
+ * with kernel_token_store_set_token; either callback reports a failure with
+ * kernel_token_store_set_error. Valid only during the callback. */
+typedef struct KernelTokenStoreResult KernelTokenStoreResult;
+
+/* Load callback for kernel_session_config_set_u2m_token_store. `scopes` holds
+ * `scopes_len` NUL-terminated strings; it is NULL when `scopes_len` is 0. Return
+ * 0 after kernel_token_store_set_token on a hit, or return 0 without setting a token on
+ * a miss. A non-zero return is a load error, which the kernel treats as a miss. */
+typedef int32_t (*KernelTokenStoreLoadCallback)(void* user_data, const char* host,
+                                                const char* client_id,
+                                                const char* const* scopes, size_t scopes_len,
+                                                KernelTokenStoreResult* result);
+
+/* Save callback for kernel_session_config_set_u2m_token_store. `scopes` is NULL
+ * when `scopes_len` is 0, as for the load callback. `token_json` is the kernel's
+ * serialized token. Return 0 on success. A non-zero return is
+ * logged and ignored by the kernel, and authentication still succeeds. */
+typedef int32_t (*KernelTokenStoreSaveCallback)(void* user_data, const char* host,
+                                                const char* client_id,
+                                                const char* const* scopes, size_t scopes_len,
+                                                const char* token_json,
+                                                KernelTokenStoreResult* result);
+
+/* Store the token JSON a load callback found. The kernel copies the string. */
+KernelStatusCode kernel_token_store_set_token(KernelTokenStoreResult* result,
+                                              const char* token_json);
+
+/* Describe why a token-store callback is about to return non-zero. The message
+ * is copied and logged; do not include credentials. */
+KernelStatusCode kernel_token_store_set_error(KernelTokenStoreResult* result,
+                                              const char* message);
+
+/* Store U2M OAuth tokens in host callbacks instead of the built-in encrypted
+ * disk cache. The kernel loads a token before any browser login and before each
+ * refresh, and saves it after every login and refresh. Both callbacks are
+ * required. A store is keyed by {host, client_id, scopes}, so sessions that
+ * share a store reuse each other's refreshes.
+ *
+ * Errors never fail a connection: a load error is a cache miss, and a save
+ * error is logged and ignored. Callbacks run on kernel blocking threads,
+ * possibly concurrently, and must not call kernel entry points. If the kernel
+ * stops waiting for a callback (for example, after a timeout), the callback
+ * still runs until it returns. `user_data` stays valid and `release` is not
+ * called until then, and the kernel discards the callback's result.
+ *
+ * `release` (may be NULL) is called exactly once with `user_data` when the
+ * kernel no longer needs it: after the session is closed and dropped, when the
+ * config is freed without opening, or when a later call replaces this store. It
+ * is not called when this setter fails.
+ *
+ * Only U2M uses the store. Opening with another auth mode fails with
+ * InvalidArgument. */
+KernelStatusCode kernel_session_config_set_u2m_token_store(KernelSessionConfig* config,
+                                                           void* user_data,
+                                                           KernelTokenStoreLoadCallback load,
+                                                           KernelTokenStoreSaveCallback save,
+                                                           KernelAuthReleaseCallback release);
+
 /* Set one CLIENT-SIDE result knob by name (key = value).
  *
  * Counterpart to kernel_session_config_set_session_conf: that one carries

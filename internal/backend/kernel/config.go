@@ -9,6 +9,8 @@ package kernel
 import (
 	"fmt"
 	"time"
+
+	"github.com/databricks/databricks-sql-go/v2/auth/tokenstore"
 )
 
 // Config is the flat connection config for the kernel backend. The connector
@@ -118,6 +120,10 @@ type Config struct {
 	// forwarded to the setter to explicitly disable on-disk persistence by default.
 	// Maps to kernel_session_config_set_u2m_token_cache_config.
 	TokenCacheEnabled bool
+
+	// TokenStore, when non-nil, replaces the disk cache for U2M (WithTokenStore).
+	// The kernel loads and saves tokens through it; nil leaves TokenCacheEnabled in effect.
+	TokenStore tokenstore.TokenStore
 
 	// Telemetry carries the kernel-owned telemetry collection settings. The Go
 	// wrapper telemetry interceptor is disabled on the kernel path; these fields
