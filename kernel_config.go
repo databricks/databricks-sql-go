@@ -129,6 +129,14 @@ func validateKernelConfigContext(ctx context.Context, cfg *config.Config) (kerne
 			)
 		}
 	}
+	// A token store only replaces the U2M token cache: the other auth modes never
+	// read or write a token store, so accepting one would silently ignore it.
+	if ke := cfg.KernelExperimental; ke != nil && ke.TokenStore != nil && kauth.Mode != kernel.AuthU2M {
+		return kernel.Auth{}, fmt.Errorf(
+			"databricks: WithTokenStore requires OAuth U2M authentication: %w",
+			dbsqlerr.ErrInvalidKernelConfig,
+		)
+	}
 	if ke := cfg.KernelExperimental; ke != nil && ke.MaxConnections != nil && *ke.MaxConnections <= 0 {
 		return kernel.Auth{}, fmt.Errorf(
 			"databricks: WithKernelMaxConnections requires a positive value: %w",
@@ -226,6 +234,8 @@ func buildKernelConfig(cfg *config.Config, kauth kernel.Auth) kernel.Config {
 		}
 		// U2M token-cache control (WithTokenCache / tokenCache DSN param): forward to kernel.
 		kc.TokenCacheEnabled = ke.TokenCacheEnabled
+		// U2M token store (WithTokenStore): the kernel calls it in place of the disk cache.
+		kc.TokenStore = ke.TokenStore
 	}
 	// Retry / backoff policy from WithRetries (+ the kernel-only overall budget).
 	// nil leaves the kernel's own default policy in place.

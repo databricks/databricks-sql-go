@@ -664,6 +664,13 @@ func (k *KernelBackend) setAuth(cfg *C.KernelSessionConfig) error {
 		}); err != nil {
 			return fmt.Errorf("kernel: set_u2m_token_cache_config: %w", toConnError(err))
 		}
+		// A caller store replaces the disk cache entirely (the kernel ignores the cache
+		// policy above while a store is set), so register it last.
+		if k.cfg.TokenStore != nil {
+			if err := setU2MTokenStore(cfg, k.cfg.TokenStore); err != nil {
+				return fmt.Errorf("kernel: set_u2m_token_store: %w", toConnError(err))
+			}
+		}
 	case AuthExternal:
 		k.external = &externalAuth{authr: k.cfg.Auth.Authenticator, url: k.cfg.Auth.RequestURL, timeout: k.cfg.RequestTimeout}
 		if err := setAuthExternal(cfg, k.external); err != nil {

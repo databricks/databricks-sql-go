@@ -20,6 +20,7 @@ import (
 	"github.com/databricks/databricks-sql-go/v2/auth/oauth/m2m"
 	"github.com/databricks/databricks-sql-go/v2/auth/oauth/u2m"
 	"github.com/databricks/databricks-sql-go/v2/auth/pat"
+	"github.com/databricks/databricks-sql-go/v2/auth/tokenstore"
 	"github.com/databricks/databricks-sql-go/v2/internal/cli_service"
 	dbsqlerrint "github.com/databricks/databricks-sql-go/v2/internal/errors"
 	"github.com/databricks/databricks-sql-go/v2/logger"
@@ -139,6 +140,11 @@ type KernelExperimentalConfig struct {
 	// NOT persist to disk by default.
 	TokenCacheEnabled bool
 
+	// TokenStore keeps U2M tokens in the caller's store instead of the kernel's disk
+	// cache (WithTokenStore). Nil keeps the TokenCacheEnabled policy. U2M-only; the
+	// kernel rejects it with other auth modes. Maps to kernel_session_config_set_u2m_token_store.
+	TokenStore tokenstore.TokenStore
+
 	// EnableGeoSpatialSupport selects the kernel's client-side GEOMETRY /
 	// GEOGRAPHY result representation. True requests the canonical
 	// struct<srid,wkb> Arrow value; false requests WKT / EWKT strings. A pointer
@@ -164,6 +170,7 @@ func (k *KernelExperimentalConfig) DeepCopy() *KernelExperimentalConfig {
 		MaxChunksInMemory:       k.MaxChunksInMemory,
 		DecimalAsFloat:          k.DecimalAsFloat,
 		TokenCacheEnabled:       k.TokenCacheEnabled,
+		TokenStore:              k.TokenStore,
 	}
 	if k.EnableGeoSpatialSupport != nil {
 		enabled := *k.EnableGeoSpatialSupport

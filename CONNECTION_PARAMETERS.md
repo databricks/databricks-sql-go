@@ -100,15 +100,18 @@ Notes for the SEA/kernel backend:
   most visible case, but PAT/M2M are equally uninterruptible mid-connect — this is a kernel
   C ABI limitation, not U2M-specific.
 - OAuth **U2M** on-disk token caching is controlled by `WithTokenCache` / the `tokenCache`
-  DSN param — see the table just below. In-session token *refresh* is always owned by the
-  kernel regardless of this flag.
+  DSN param — see the table just below. `WithTokenStore` replaces that cache with your own
+  store. In-session token *refresh* is always owned by the kernel regardless of these settings.
 
 ### OAuth U2M token cache
+
+`WithTokenStore` is a connector option only; it has no DSN parameter.
 
 | DSN parameter | Connector option | Thrift | Kernel | Default | Notes |
 |---|---|:---:|:---:|---|---|
 | `tokenCache` | — | ⚠️ | ✅ | `false` (disabled) | **Kernel U2M-only.** Persists the U2M refresh token to an encrypted on-disk cache in the kernel's OS config directory, so a later process skips the browser login. `tokenCache=true` requires `useKernel=true` and is rejected on Thrift with `ErrRequiresKernelBackend`; `tokenCache=false` is a harmless no-op there. No effect on PAT/M2M; enable-flag only (no passphrase surface). |
 | — | `WithTokenCache(bool)` | ❌ | ✅ | `false` (disabled) | Either value allocates kernel-only configuration, so even `WithTokenCache(false)` is rejected on Thrift unless paired with `WithUseKernel(true)`. |
+| — | `WithTokenStore(store)` | ❌ | ✅ | unset (kernel disk cache) | **Experimental, kernel U2M-only.** Keeps the U2M tokens in your `tokenstore.TokenStore` (`auth/tokenstore`) instead of the encrypted disk cache. The kernel loads before any browser login and before each refresh, and saves after each login and refresh. Keyed by `{host, client ID, scopes}`, where host is the kernel's normalised URL such as `https://host:port`. A load error is a miss and a save error is logged, so a store never fails a connection. Rejected on Thrift with `ErrRequiresKernelBackend`, and with PAT, M2M or an external authenticator with `ErrInvalidKernelConfig`. A nil store is a no-op and keeps the default cache, without opting into kernel-only options. |
 
 ## Query execution
 
