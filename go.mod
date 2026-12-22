@@ -50,10 +50,11 @@ require (
 
 // Per-platform kernel library modules, distributed by the separate
 // github.com/databricks/databricks-sql-kernel-bindings repo (one nested Go
-// module per platform, lib/<os>_<arch>). Each carries that platform's prebuilt
-// kernel static archive + its cgo link directive; a kernel build downloads only
-// the archive for the platform it targets (build-tag gated), and a pure-Go
-// Thrift build downloads none of them.
+// module per platform, lib/<os>_<arch>, plus lib/linux_<arch>_musl for static
+// musl builds). Each carries that platform's prebuilt kernel static archive +
+// its cgo link directive; a kernel build downloads only the archive for the
+// platform it targets (build-tag gated), and a pure-Go Thrift build downloads
+// none of them.
 //
 // The versions are pinned in lockstep with the driver release. A consumer's
 // `go get github.com/databricks/databricks-sql-go/v2@vX.Y.Z` transitively pins the
@@ -63,8 +64,11 @@ require (
 	github.com/databricks/databricks-sql-kernel-bindings/lib/darwin_amd64 v1.7.0
 	github.com/databricks/databricks-sql-kernel-bindings/lib/darwin_arm64 v1.7.0
 	github.com/databricks/databricks-sql-kernel-bindings/lib/linux_amd64 v1.7.0
+	github.com/databricks/databricks-sql-kernel-bindings/lib/linux_amd64_musl v1.8.0
 	github.com/databricks/databricks-sql-kernel-bindings/lib/linux_arm v1.7.0
 	github.com/databricks/databricks-sql-kernel-bindings/lib/linux_arm64 v1.7.0
+	github.com/databricks/databricks-sql-kernel-bindings/lib/linux_arm64_musl v1.8.0
+	github.com/databricks/databricks-sql-kernel-bindings/lib/linux_arm_musl v1.8.0
 	github.com/databricks/databricks-sql-kernel-bindings/lib/windows_amd64 v1.7.0
 	github.com/databricks/databricks-sql-kernel-bindings/lib/windows_arm64 v1.7.0
 )

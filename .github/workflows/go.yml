@@ -47,7 +47,7 @@ jobs:
     env:
       GOTOOLCHAIN: local
     strategy:
-      matrix: &go-matrix
+      matrix:
         include:
           - lane: min
             go-version-file: go.mod
@@ -125,7 +125,17 @@ jobs:
   build-and-test-kernel:
     name: Test (kernel backend, ${{ matrix.lane }})
     strategy:
-      matrix: *go-matrix
+      matrix:
+        include:
+          - lane: min
+            go-version-file: go.mod
+          - lane: latest
+            go-version: '1.27.x'
+          # Static musl build (databricks_kernel_musl): the kernel's C code and
+          # the tests build with zig cc, and the tests link statically.
+          - lane: musl
+            go-version: '1.27.x'
+            musl: '1'
     env:
       GOTOOLCHAIN: local
     # Exercises the opt-in SEA-via-kernel backend: builds the Rust kernel static
@@ -200,6 +210,7 @@ jobs:
         uses: actions-rust-lang/setup-rust-toolchain@46268bd060767258de96ed93c1251119784f2ab6 # v1.16.1
         with:
           toolchain: 1.96.1
+          target: ${{ matrix.musl && 'x86_64-unknown-linux-musl' || '' }}
 
       # The kernel repo (databricks/databricks-sql-kernel) is private, and the
       # hardened runner has no ambient git credentials, so kernel-lib.sh's fetch
@@ -233,7 +244,7 @@ jobs:
           path: |
             internal/backend/kernel/lib
             internal/backend/kernel/include
-          key: ${{ runner.os }}-kernellib-${{ hashFiles('KERNEL_REV', 'rust-toolchain.toml') }}
+          key: ${{ runner.os }}-kernellib${{ matrix.musl && '-musl' || '' }}-${{ hashFiles('KERNEL_REV', 'rust-toolchain.toml') }}
 
       # Cache the cargo registry + kernel build tree so a cache miss on the .a
       # is still an incremental Rust build, not a cold ~200-crate compile.
@@ -244,9 +255,9 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             build/kernel-src/target
-          key: ${{ runner.os }}-kernel-cargo-${{ hashFiles('KERNEL_REV', 'rust-toolchain.toml') }}
+          key: ${{ runner.os }}-kernel-cargo${{ matrix.musl && '-musl' || '' }}-${{ hashFiles('KERNEL_REV', 'rust-toolchain.toml') }}
           restore-keys: |
-            ${{ runner.os }}-kernel-cargo-
+            ${{ runner.os }}-kernel-cargo${{ matrix.musl && '-musl' || '' }}-
 
       # make (for the recipe) and a C compiler (cgo compiles the kernel binding
       # stubs and links libdatabricks_sql_kernel.a). cc is preinstalled on the
@@ -262,6 +273,34 @@ jobs:
             apt-get update && apt-get install -y build-essential
           fi
 
+      # zig is the musl C toolchain, pinned to the release build's version and
+      # wheel hash. Ubuntu's musl-gcc can't link the kernel statically: it reuses
+      # the glibc libgcc_eh, whose unwinder needs glibc's _dl_find_object.
+      - name: Install zig (musl lane)
+        if: matrix.musl
+        env:
+          ZIG_VERSION: "0.14.1"
+          ZIG_WHEEL_SHA256: "6eb9d4d759b292c83810dbee2e9e8e3fbfbf01d864e6e9811bae711fd74e1c2f"
+        run: |
+          set -euo pipefail
+          python3 -m venv "$RUNNER_TEMP/zig-venv"
+          req="$RUNNER_TEMP/zig-requirements.txt"
+          echo "ziglang==${ZIG_VERSION} --hash=sha256:${ZIG_WHEEL_SHA256}" > "$req"
+          # JFrog credentials come from the ~/.netrc that setup-jfrog writes.
+          "$RUNNER_TEMP/zig-venv/bin/pip" install --quiet --require-hashes --no-deps --only-binary=:all: \
+            --index-url https://databricks.jfrog.io/artifactory/api/pypi/db-pypi/simple -r "$req"
+          bin="$RUNNER_TEMP/zig-bin"
+          mkdir -p "$bin"
+          # cc-rs adds --target=<Rust triple>, which zig can't parse; -target sets it.
+          cat > "$bin/zig-cc-x86_64-musl" <<EOF
+          #!/usr/bin/env bash
+          args=()
+          for a in "\$@"; do case "\$a" in --target=*) ;; *) args+=("\$a") ;; esac; done
+          exec "$RUNNER_TEMP/zig-venv/bin/python3" -m ziglang cc -target x86_64-linux-musl "\${args[@]}"
+          EOF
+          chmod +x "$bin/zig-cc-x86_64-musl"
+          echo "$bin" >> "$GITHUB_PATH"
+
       # make test-kernel builds the kernel lib (make kernel-lib) if the cache
       # missed, then runs `CGO_ENABLED=1 go test -tags databricks_kernel ./...`.
       #
@@ -270,10 +309,20 @@ jobs:
       # warehouse credentials). This matches how build-and-test treats the Thrift path
       # (pure-Go unit tests only); the credentialed e2e suites for both backends run in
       # the separate nightly-e2e workflow.
+      # The musl lane builds the musl archive with mimalloc and links the tests
+      # statically (KERNEL_MUSL=1). zig cc supplies LLVM libunwind (-lunwind).
       - name: Build kernel lib + run tagged tests
-        run: make test-kernel
+        env:
+          MUSL: ${{ matrix.musl }}
+        run: |
+          if [ -n "${MUSL}" ]; then export KERNEL_MUSL=1 CC=zig-cc-x86_64-musl CGO_LDFLAGS=-lunwind; fi
+          make test-kernel
 
       - name: Vet kernel live e2e tests (compile only)
         env:
-          CGO_LDFLAGS: -L${{ github.workspace }}/internal/backend/kernel/lib/linux_amd64 -l:libdatabricks_sql_kernel.a
-        run: CGO_ENABLED=1 go vet -tags databricks_kernel,e2e .
+          MUSL: ${{ matrix.musl }}
+          CGO_LDFLAGS: -L${{ github.workspace }}/internal/backend/kernel/lib/linux_amd64${{ matrix.musl && '_musl' || '' }} -l:libdatabricks_sql_kernel.a
+        run: |
+          tags=databricks_kernel,e2e
+          if [ -n "${MUSL}" ]; then export CC=zig-cc-x86_64-musl; tags=databricks_kernel,databricks_kernel_musl,e2e; fi
+          CGO_ENABLED=1 go vet -tags "$tags" .
