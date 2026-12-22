@@ -764,7 +764,9 @@ KernelStatusCode kernel_token_store_set_error(KernelTokenStoreResult* result,
  * `release` (may be NULL) is called exactly once with `user_data` when the
  * kernel no longer needs it: after the session is closed and dropped, when the
  * config is freed without opening, or when a later call replaces this store. It
- * is not called when this setter fails.
+ * is not called when this setter fails. It may run on a kernel-owned thread
+ * (for example, when a timed-out callback returns after the session closed),
+ * so it must not rely on running on the thread that closed the session.
  *
  * Only U2M uses the store. Opening with another auth mode fails with
  * InvalidArgument. */
