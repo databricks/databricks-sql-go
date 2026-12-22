@@ -744,7 +744,8 @@ KernelStatusCode kernel_token_store_set_token(KernelTokenStoreResult* result,
                                               const char* token_json);
 
 /* Describe why a token-store callback is about to return non-zero. The message
- * is copied and logged; do not include credentials. */
+ * is copied into the kernel's error, which the kernel logs by error code only;
+ * do not include credentials. */
 KernelStatusCode kernel_token_store_set_error(KernelTokenStoreResult* result,
                                               const char* message);
 

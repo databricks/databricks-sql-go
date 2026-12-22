@@ -87,6 +87,18 @@ func (m *memTokenStore) Load(_ context.Context, key tokenstore.TokenKey) (*oauth
 	return m.seed, nil
 }
 
+func loads(m *memTokenStore) []tokenstore.TokenKey { k, _ := m.calls(); return k }
+
+func saves(m *memTokenStore) []*oauth2.Token { _, t := m.calls(); return t }
+
+// calls returns copies of the recorded loads and saves. The kernel calls the
+// store on its own threads, so reads take the lock too.
+func (m *memTokenStore) calls() ([]tokenstore.TokenKey, []*oauth2.Token) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return append([]tokenstore.TokenKey(nil), m.loadKeys...), append([]*oauth2.Token(nil), m.saved...)
+}
+
 func (m *memTokenStore) Save(_ context.Context, key tokenstore.TokenKey, tok *oauth2.Token) error {
 	m.mu.Lock()
 	m.saveKeys = append(m.saveKeys, key)
@@ -156,20 +168,20 @@ func TestKernelU2MTokenStoreRefreshesAndSavesThroughGoStore(t *testing.T) {
 	if got := srv.refreshCount(); got != 1 {
 		t.Errorf("refresh grants = %d, want 1", got)
 	}
-	if len(store.loadKeys) == 0 {
+	if len(loads(store)) == 0 {
 		t.Fatal("the kernel never loaded from the store")
 	}
 	wantScopes := []string{"offline_access", "sql"}
-	for _, key := range store.loadKeys {
+	for _, key := range loads(store) {
 		// Host is the kernel's normalised workspace URL, as documented on TokenKey.
 		if key.Host != srv.URL || key.ClientID != u2mKernelClientID || strings.Join(key.Scopes, " ") != strings.Join(wantScopes, " ") {
 			t.Errorf("load key = %+v, want host %q client %q scopes %v", key, srv.URL, u2mKernelClientID, wantScopes)
 		}
 	}
-	if len(store.saved) != 1 {
-		t.Fatalf("saves = %d, want 1 (after the refresh)", len(store.saved))
+	if len(saves(store)) != 1 {
+		t.Fatalf("saves = %d, want 1 (after the refresh)", len(saves(store)))
 	}
-	saved := store.saved[0]
+	saved := saves(store)[0]
 	if saved.AccessToken != "new-access" || saved.RefreshToken != "new-refresh" {
 		t.Errorf("saved token = access %q refresh %q, want the refreshed pair", saved.AccessToken, saved.RefreshToken)
 	}
@@ -186,8 +198,8 @@ func TestKernelU2MTokenStoreSaveErrorDoesNotFailConnect(t *testing.T) {
 	if err := connectKernelU2M(t, srv, store); err != nil {
 		t.Fatalf("connect with a failing save: %v", err)
 	}
-	if len(store.saved) != 1 {
-		t.Errorf("saves attempted = %d, want 1", len(store.saved))
+	if len(saves(store)) != 1 {
+		t.Errorf("saves attempted = %d, want 1", len(saves(store)))
 	}
 }
 
@@ -200,8 +212,8 @@ func TestKernelU2MTokenStoreSavePanicDoesNotCrash(t *testing.T) {
 	if err := connectKernelU2M(t, srv, store); err != nil {
 		t.Fatalf("connect with a panicking save: %v", err)
 	}
-	if len(store.saved) != 1 {
-		t.Errorf("saves attempted = %d, want 1", len(store.saved))
+	if len(saves(store)) != 1 {
+		t.Errorf("saves attempted = %d, want 1", len(saves(store)))
 	}
 }
 
@@ -219,7 +231,7 @@ func TestKernelU2MTokenStoreUsesANonExpiredTokenWithoutRefresh(t *testing.T) {
 	if got := srv.refreshCount(); got != 0 {
 		t.Errorf("refresh grants = %d, want 0", got)
 	}
-	if len(store.saved) != 0 {
-		t.Errorf("saves = %d, want 0 for an unchanged token", len(store.saved))
+	if len(saves(store)) != 0 {
+		t.Errorf("saves = %d, want 0 for an unchanged token", len(saves(store)))
 	}
 }
