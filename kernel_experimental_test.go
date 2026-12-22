@@ -148,6 +148,7 @@ func TestWithKernelOptionsRejectedOnThriftPath(t *testing.T) {
 		{"decimal as float", WithKernelDecimalAsFloat(true)},
 		{"disable geospatial support", WithEnableGeoSpatialSupport(false)},
 		{"token cache", WithTokenCache(true)},
+		{"token store", WithTokenStore(stubTokenStore{})},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

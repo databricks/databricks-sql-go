@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Added `WithTokenStore` and the `auth/tokenstore` package: on the kernel backend, U2M OAuth tokens can be loaded from and saved to an application's own store (keychain, database) instead of the kernel's encrypted disk cache. Kernel backend and U2M only.
 - **Behavior change:** The kernel backend now calls custom authenticators and token providers on workspace requests, including after automatic Reyden recovery. Federated tokens refresh and are exchanged using the kernel's TLS and proxy settings.
 - **Behavior change:** On Thrift, configuring `WithFederatedTokenProvider` before `WithServerHostname` now exchanges eligible tokens against the configured host instead of attempting an empty host and falling back to the raw token.
 - **Behavior change:** On the kernel backend, `Rows.Close` now waits for the server to close the statement and returns any close error, as on Thrift.

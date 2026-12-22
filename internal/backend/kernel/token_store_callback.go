@@ -75,12 +75,23 @@ func tokenKeyFromC(host, clientID *C.char, scopes **C.char, scopesLen C.size_t) 
 	return key
 }
 
-// The callbacks run on kernel blocking threads that the kernel may stop waiting for.
-// A panic in the store is converted to an error by safeLoad/safeSave, and the
-// exports below never let a Go panic cross the C ABI.
+// The callbacks run on kernel threads that the kernel may stop waiting for. A
+// panic in the store is converted to an error by safeLoad/safeSave, and each
+// export also recovers, so a panic elsewhere (for example in an error's Error
+// method) never crosses the C ABI.
+
+// recoverTokenStoreCallback fails the store call instead of letting a panic
+// unwind into the kernel. Deferred by each export.
+func recoverTokenStoreCallback(call string, result *C.KernelTokenStoreResult, status *C.int32_t) {
+	if r := recover(); r != nil {
+		setTokenStoreError(result, "databricks: the token store "+call+" callback panicked")
+		*status = 1
+	}
+}
 
 //export kernelTokenStoreLoadTrampoline
-func kernelTokenStoreLoadTrampoline(userData unsafe.Pointer, host, clientID *C.char, scopes **C.char, scopesLen C.size_t, result *C.KernelTokenStoreResult) C.int32_t {
+func kernelTokenStoreLoadTrampoline(userData unsafe.Pointer, host, clientID *C.char, scopes **C.char, scopesLen C.size_t, result *C.KernelTokenStoreResult) (status C.int32_t) {
+	defer recoverTokenStoreCallback("load", result, &status)
 	key := tokenKeyFromC(host, clientID, scopes, scopesLen)
 	tok, err := safeLoad(context.Background(), tokenStoreFromUserData(userData), key)
 	if err != nil {
@@ -100,7 +111,8 @@ func kernelTokenStoreLoadTrampoline(userData unsafe.Pointer, host, clientID *C.c
 }
 
 //export kernelTokenStoreSaveTrampoline
-func kernelTokenStoreSaveTrampoline(userData unsafe.Pointer, host, clientID *C.char, scopes **C.char, scopesLen C.size_t, tokenJSON *C.char, result *C.KernelTokenStoreResult) C.int32_t {
+func kernelTokenStoreSaveTrampoline(userData unsafe.Pointer, host, clientID *C.char, scopes **C.char, scopesLen C.size_t, tokenJSON *C.char, result *C.KernelTokenStoreResult) (status C.int32_t) {
+	defer recoverTokenStoreCallback("save", result, &status)
 	key := tokenKeyFromC(host, clientID, scopes, scopesLen)
 	tok, err := tokenFromStoreJSON(C.GoString(tokenJSON))
 	if err != nil {
