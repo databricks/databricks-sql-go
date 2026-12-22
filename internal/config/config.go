@@ -464,6 +464,13 @@ func ParseDSN(dsn string) (UserConfig, error) {
 	// Use extractableParams so that the processed values are deleted as we go.
 	params := &extractableParams{Values: parsedURL.Query()}
 
+	// A warehouse path copied from a shared host can end in ?o=<workspace-id>.
+	// Keep that routing parameter on the endpoint, not in the SQL session.
+	if id := params.Get("o"); id != "" && strings.Trim(id, "0123456789") == "" && !strings.Contains(ucfg.HTTPPath, "?") {
+		ucfg.HTTPPath += "?o=" + id
+		params.Del("o")
+	}
+
 	// Create an authenticator based on the url and params
 	err = makeAuthenticator(parsedURL, params, &ucfg)
 	if err != nil {

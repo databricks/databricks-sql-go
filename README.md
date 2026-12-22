@@ -191,6 +191,11 @@ db, err := sql.Open("databricks",
   "token:<pat>@<host>:443/sql/1.0/warehouses/<id>?timeout=1000&maxRows=1000")
 ```
 
+If the warehouse HTTP path ends in `?o=<workspace-id>`, keep that suffix
+and append other DSN parameters with `&`, for example
+`/sql/1.0/warehouses/<id>?o=123&timeout=1000`. The numeric workspace ID
+stays on the HTTP path for routing.
+
 To use the SEA/kernel backend, append `useKernel=true` (and, optionally,
 `warehouseId=<id>`):
 
