@@ -1,4 +1,4 @@
-//go:build cgo && databricks_kernel && linux && amd64
+//go:build cgo && databricks_kernel && !databricks_kernel_musl && linux && amd64
 
 package kernel
 

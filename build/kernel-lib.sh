@@ -28,6 +28,10 @@
 #   KERNEL_LOCAL_A        path to a prebuilt libdatabricks_sql_kernel.a to copy
 #   KERNEL_LOCAL_HEADER   path to a databricks_kernel.h to copy (defaults to a
 #                         header next to KERNEL_LOCAL_A, else the checkout's)
+#   KERNEL_MUSL           non-empty: build the static musl archive for
+#                         KERNEL_GOARCH, as the lib/linux_<arch>_musl bindings
+#                         modules ship it. The kernel's C code needs a musl C
+#                         compiler for the target (CC or CC_<target>).
 
 set -euo pipefail
 
@@ -164,10 +168,25 @@ log "kernel at $(git -C "$KERNEL_SRC" rev-parse --short HEAD)"
 # re-resolving, so a fixed KERNEL_REV yields a fixed dependency graph (paired
 # with the pinned rustc in rust-toolchain.toml, the .a is reproducible). Fails
 # loud if the lock is stale instead of silently pulling newer deps.
-log "cargo build --release --locked --no-default-features --features tls-rustls"
-( cd "$KERNEL_SRC" && cargo build --release --locked --no-default-features --features tls-rustls )
+features=tls-rustls
+triple=
+out_dir=target/release
+# The musl builds also enable mimalloc, as the shipped musl archives do: musl's
+# own allocator is slow when many threads allocate.
+if [ -n "${KERNEL_MUSL:-}" ]; then
+  case "${KERNEL_GOOS:-}/${KERNEL_GOARCH:-}" in
+    linux/amd64) triple=x86_64-unknown-linux-musl ;;
+    linux/arm64) triple=aarch64-unknown-linux-musl ;;
+    linux/arm)   triple=armv7-unknown-linux-musleabihf ;;
+    *) log "KERNEL_MUSL: no musl archive for ${KERNEL_GOOS:-?}/${KERNEL_GOARCH:-?} (linux amd64/arm64/arm only)"; exit 1 ;;
+  esac
+  features=tls-rustls,mimalloc
+  out_dir="target/$triple/release"
+fi
+log "cargo build --release --locked --no-default-features --features $features${triple:+ --target $triple}"
+( cd "$KERNEL_SRC" && cargo build --release --locked --no-default-features --features "$features" ${triple:+--target "$triple"} )
 
-src_a="$KERNEL_SRC/target/release/$LIB_NAME"
+src_a="$KERNEL_SRC/$out_dir/$LIB_NAME"
 src_h="$KERNEL_SRC/include/$HEADER_NAME"
 [ -f "$src_a" ] || { log "expected archive not produced: $src_a"; exit 1; }
 [ -f "$src_h" ] || { log "expected header not found: $src_h"; exit 1; }

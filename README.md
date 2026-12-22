@@ -145,6 +145,31 @@ Carry **both** flags — dropping either produces a pure-Go binary where
 `WithUseKernel(true)` fails at connect. Then select the backend per connection with
 `WithUseKernel(true)` (or `useKernel=true` in the DSN).
 
+#### Static Linux binary (musl)
+
+The default Linux archives link against glibc, so the program needs glibc 2.28 or newer
+where it runs. Add the `databricks_kernel_musl` tag to link the musl archive instead and
+build one static binary that runs on any Linux with the same CPU type, including Alpine.
+It covers linux `amd64`, `arm64` and `arm` (armv7) and needs a musl 1.2 or newer C
+toolchain:
+
+```bash
+# On Alpine, with gcc and musl-dev installed
+CGO_ENABLED=1 go build -tags databricks_kernel,databricks_kernel_musl \
+  -ldflags '-linkmode external -extldflags -static' ./...
+
+# With zig, on any host (arm64 here; x86_64-linux-musl for amd64,
+# arm-linux-musleabihf with GOARCH=arm GOARM=7 for armv7)
+CGO_ENABLED=1 GOARCH=arm64 CC="zig cc -target aarch64-linux-musl" CGO_LDFLAGS=-lunwind \
+  go build -tags databricks_kernel,databricks_kernel_musl \
+  -ldflags '-linkmode external -extldflags -static' ./...
+```
+
+With zig, `CGO_LDFLAGS=-lunwind` links zig's unwinder, which the kernel needs. Ubuntu's
+`musl-gcc` (`musl-tools`) can't link the kernel statically, because it reuses the glibc
+`libgcc_eh`. Building with the musl tag and a glibc C compiler, or with a musl C compiler
+and no musl tag, stops at compile time with a message that names the fix.
+
 #### Build from source (contributors)
 
 To build the archive from the pinned kernel revision instead of using the prebuilt
@@ -160,6 +185,10 @@ make test-kernel    # build KERNEL_REV and run kernel-tagged unit tests against 
 
 Stage a prebuilt archive without Rust via
 `make kernel-lib KERNEL_LOCAL_A=/path/to/libdatabricks_sql_kernel.a`.
+
+For the musl archive, add `KERNEL_MUSL=1` with `CC` set to a musl C compiler. The `musl`
+lane of the kernel job in [`.github/workflows/go.yml`](./.github/workflows/go.yml) shows a
+zig setup.
 
 ### Build differences at a glance
 

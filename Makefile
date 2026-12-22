@@ -97,11 +97,19 @@ KERNEL_GOOS       = $(shell go env GOOS)
 KERNEL_GOARCH     = $(shell go env GOARCH)
 KERNEL_GOHOSTOS   = $(shell go env GOHOSTOS)
 KERNEL_GOHOSTARCH = $(shell go env GOHOSTARCH)
-KERNEL_LIB_DIR    = internal/backend/kernel/lib/$(KERNEL_GOOS)_$(KERNEL_GOARCH)
+# KERNEL_MUSL=1 builds and links the static musl archive instead: it adds the
+# databricks_kernel_musl tag, uses lib/<os>_<arch>_musl, and links statically.
+# CC must be a musl 1.2+ C compiler: Alpine gcc, or a zig cc -target
+# <arch>-linux-musl wrapper with CGO_LDFLAGS=-lunwind.
+KERNEL_MUSL      ?=
+comma            := ,
+KERNEL_LIB_DIR    = internal/backend/kernel/lib/$(KERNEL_GOOS)_$(KERNEL_GOARCH)$(if $(KERNEL_MUSL),_musl)
 KERNEL_INC_DIR    = internal/backend/kernel/include
 KERNEL_GO         = CGO_ENABLED=1 go
-KERNEL_TAGS       = -tags databricks_kernel
-KERNEL_LOCAL_LDFLAGS = -L$(abspath $(KERNEL_LIB_DIR)) -l:libdatabricks_sql_kernel.a
+KERNEL_TAGS       = -tags databricks_kernel$(if $(KERNEL_MUSL),$(comma)databricks_kernel_musl)
+KERNEL_GO_LDFLAGS = $(if $(KERNEL_MUSL),-ldflags '-linkmode external -extldflags -static')
+# Pass the archive by path: zig cc rejects the GNU -l:<file> form.
+KERNEL_LOCAL_LDFLAGS = $(abspath $(KERNEL_LIB_DIR))/libdatabricks_sql_kernel.a
 
 # SHIPPED PATH (consumers): the kernel archives are NOT built here. They come from
 # the external per-platform modules in github.com/databricks/databricks-sql-kernel-bindings
@@ -118,12 +126,13 @@ kernel-lib:  ## Build the pinned kernel static lib + header locally (source buil
 	KERNEL_GOOS="$(KERNEL_GOOS)" KERNEL_GOARCH="$(KERNEL_GOARCH)" \
 	KERNEL_GOHOSTOS="$(KERNEL_GOHOSTOS)" KERNEL_GOHOSTARCH="$(KERNEL_GOHOSTARCH)" \
 	KERNEL_LOCAL_A="$(KERNEL_LOCAL_A)" KERNEL_LOCAL_HEADER="$(KERNEL_LOCAL_HEADER)" \
+	KERNEL_MUSL="$(KERNEL_MUSL)" \
 	./build/kernel-lib.sh
 
 .PHONY: build-kernel
 build-kernel: kernel-lib  ## Build the driver against the source-built KERNEL_REV archive.
-	CGO_LDFLAGS='$(KERNEL_LOCAL_LDFLAGS) $(CGO_LDFLAGS)' $(KERNEL_GO) build $(KERNEL_TAGS) ./...
+	CGO_LDFLAGS='$(KERNEL_LOCAL_LDFLAGS) $(CGO_LDFLAGS)' $(KERNEL_GO) build $(KERNEL_TAGS) $(KERNEL_GO_LDFLAGS) ./...
 
 .PHONY: test-kernel
 test-kernel: kernel-lib  ## Run kernel-tagged tests against the source-built KERNEL_REV archive.
-	CGO_LDFLAGS='$(KERNEL_LOCAL_LDFLAGS) $(CGO_LDFLAGS)' $(KERNEL_GO) test $(KERNEL_TAGS) ./...
+	CGO_LDFLAGS='$(KERNEL_LOCAL_LDFLAGS) $(CGO_LDFLAGS)' $(KERNEL_GO) test $(KERNEL_TAGS) $(KERNEL_GO_LDFLAGS) ./...
