@@ -756,7 +756,8 @@ KernelStatusCode kernel_token_store_set_error(KernelTokenStoreResult* result,
  *
  * Errors never fail a connection: a load error is a cache miss, and a save
  * error is logged and ignored. Callbacks run on kernel-owned threads,
- * possibly concurrently, and must not call kernel entry points. If the kernel
+ * possibly concurrently, and must not call kernel entry points other than
+ * kernel_token_store_set_token and kernel_token_store_set_error. If the kernel
  * stops waiting for a callback (for example, after a timeout), the callback
  * still runs until it returns. `user_data` stays valid and `release` is not
  * called until then, and the kernel discards the callback's result.
