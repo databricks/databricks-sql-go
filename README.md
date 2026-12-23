@@ -67,7 +67,7 @@ If you use the Arrow batch API, migrate Arrow imports from
 ## Cloning the repository
 
 This repo is **small**: for the SEA/kernel backend it commits only the C header
-(`internal/backend/kernel/include/databricks_kernel.h`). The **prebuilt kernel archives**
+(`internal/backend/kernel/databricks_kernel.h`). The **prebuilt kernel archives**
 (per-platform `libdatabricks_sql_kernel.a`, ~60–95 MB each) live in a separate repo,
 [`databricks-sql-kernel-bindings`](https://github.com/databricks/databricks-sql-kernel-bindings),
 one Go module per platform. The driver `require`s them, so `go get` pulls only your
