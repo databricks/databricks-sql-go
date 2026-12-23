@@ -189,6 +189,16 @@ func buildKernelConfig(cfg *config.Config, kauth kernel.Auth) kernel.Config {
 		enabled := false
 		kc.CloudFetchEnabled = &enabled
 	}
+	if cfg.UseLz4CompressionSet {
+		// Remove conflicting raw keys so map iteration cannot change precedence.
+		const lz4CompressionConfKey = "lz4_compression_enabled"
+		for key := range kc.SessionConf {
+			if strings.EqualFold(key, lz4CompressionConfKey) {
+				delete(kc.SessionConf, key)
+			}
+		}
+		kc.SessionConf[lz4CompressionConfKey] = strconv.FormatBool(cfg.UseLz4Compression)
+	}
 	if cfg.ClientQueryTimeout != nil {
 		timeout := *cfg.ClientQueryTimeout
 		kc.ClientQueryTimeout = &timeout

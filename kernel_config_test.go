@@ -489,6 +489,9 @@ var kernelConfigFieldDisposition = map[string]string{
 	"Location":      "forwarded",
 	"SessionParams": "forwarded",
 	"UseKernel":     "forwarded", // the routing flag itself
+	// Explicit compression choices override the kernel default through SessionConf.
+	"UseLz4Compression":    "forwarded",
+	"UseLz4CompressionSet": "forwarded",
 	// Folded into SessionConf by config.EffectiveSessionParams (metric-view conf),
 	// sent identically on both backends.
 	"EnableMetricViewMetadata": "forwarded",
@@ -512,8 +515,7 @@ var kernelConfigFieldDisposition = map[string]string{
 
 	// Accepted but intentionally inert on the kernel path (documented in doc.go):
 	// the kernel manages these internally, below the C ABI, with no user knob.
-	"MaxRows":           "inert",
-	"UseLz4Compression": "inert", // kernel negotiates compression internally
+	"MaxRows": "inert",
 
 	// Rides in the forwarded User-Agent header (set_custom_header).
 	"UserAgentEntry": "forwarded",
@@ -575,6 +577,69 @@ func TestKernelConfigFieldsClassified(t *testing.T) {
 	for name := range kernelConfigFieldDisposition {
 		if !classified[name] {
 			t.Errorf("kernelConfigFieldDisposition has %q but config.UserConfig (incl. embeds) no longer does; remove it", name)
+		}
+	}
+}
+
+// Test plan: connector and DSN choices survive copies, preserve defaults and
+// override raw compression settings without mutating shared session parameters.
+func TestBuildKernelConfigLz4Compression(t *testing.T) {
+	enabled, disabled := true, false
+	const key = "lz4_compression_enabled"
+	for _, tc := range []struct {
+		name    string
+		enabled *bool
+		raw     map[string]string
+		want    map[string]string
+	}{
+		{"omitted", nil, map[string]string{}, map[string]string{}},
+		{"enabled", &enabled, map[string]string{}, map[string]string{key: "true"}},
+		{"disabled", &disabled, map[string]string{}, map[string]string{key: "false"}},
+		{"raw value preserved", nil, map[string]string{key: "false"}, map[string]string{key: "false"}},
+		{"uppercase raw preserved", nil, map[string]string{"LZ4_COMPRESSION_ENABLED": "false"}, map[string]string{"LZ4_COMPRESSION_ENABLED": "false"}},
+		{"enabled overrides raw", &enabled,
+			map[string]string{key: "false", "LZ4_COMPRESSION_ENABLED": "false", "QUERY_TAGS": "lz4:test"},
+			map[string]string{key: "true", "QUERY_TAGS": "lz4:test"}},
+		{"disabled overrides raw", &disabled,
+			map[string]string{key: "true", "LZ4_COMPRESSION_ENABLED": "true"}, map[string]string{key: "false"}},
+	} {
+		for _, source := range []string{"connector", "dsn"} {
+			t.Run(tc.name+"/"+source, func(t *testing.T) {
+				var cfg *config.Config
+				if source == "dsn" {
+					params := url.Values{"useKernel": {"true"}}
+					for key, value := range tc.raw {
+						params.Set(key, value)
+					}
+					if tc.enabled != nil {
+						params.Set("useLz4Compression", fmt.Sprint(*tc.enabled))
+					}
+					dbConnector, err := (&databricksDriver{}).OpenConnector("token:test-token@h.databricks.com:443/sql/1.0/warehouses/abc?" + params.Encode())
+					if err != nil {
+						t.Fatal(err)
+					}
+					cfg = dbConnector.(*connector).cfg
+				} else {
+					options := []ConnOption{WithUseKernel(true), WithSessionParams(tc.raw)}
+					if tc.enabled != nil {
+						options = append(options, WithLz4Compression(*tc.enabled))
+					}
+					dbConnector, err := NewConnector(options...)
+					if err != nil {
+						t.Fatal(err)
+					}
+					cfg = dbConnector.(*connector).cfg
+				}
+				for _, cfg := range []*config.Config{cfg, cfg.DeepCopy()} {
+					kc := buildKernelConfig(cfg, kernel.Auth{Mode: kernel.AuthPAT, Token: "test-token"})
+					if !reflect.DeepEqual(kc.SessionConf, tc.want) {
+						t.Errorf("SessionConf = %v, want %v", kc.SessionConf, tc.want)
+					}
+					if !reflect.DeepEqual(cfg.SessionParams, tc.raw) {
+						t.Errorf("shared session parameters changed: got %v, want %v", cfg.SessionParams, tc.raw)
+					}
+				}
+			})
 		}
 	}
 }

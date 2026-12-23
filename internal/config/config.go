@@ -289,6 +289,7 @@ type UserConfig struct {
 	TelemetryFlushInterval    time.Duration // 0 = use default (30s)
 	Transport                 http.RoundTripper
 	UseLz4Compression         bool
+	UseLz4CompressionSet      bool // Preserves the kernel default when omitted.
 	EnableMetricViewMetadata  bool
 	ReportUnknownRowsAffected bool
 	// UseArrowNativeDecimalDSN is a DSN-only carrier for the useArrowNativeDecimal
@@ -358,6 +359,7 @@ func (ucfg UserConfig) DeepCopy() UserConfig {
 		RetryMax:                  ucfg.RetryMax,
 		Transport:                 ucfg.Transport,
 		UseLz4Compression:         ucfg.UseLz4Compression,
+		UseLz4CompressionSet:      ucfg.UseLz4CompressionSet,
 		EnableMetricViewMetadata:  ucfg.EnableMetricViewMetadata,
 		ReportUnknownRowsAffected: ucfg.ReportUnknownRowsAffected,
 		UseArrowNativeDecimalDSN:  ucfg.UseArrowNativeDecimalDSN,
@@ -406,6 +408,7 @@ func (ucfg UserConfig) WithDefaults() UserConfig {
 		ucfg.RetryWaitMax = 30 * time.Second
 	}
 	ucfg.UseLz4Compression = false
+	ucfg.UseLz4CompressionSet = false
 	ucfg.CloudFetchConfig = CloudFetchConfig{}.WithDefaults()
 
 	// EnableTelemetry defaults to unset (ConfigValue zero value),
@@ -509,6 +512,7 @@ func ParseDSN(dsn string) (UserConfig, error) {
 			return UserConfig{}, err
 		}
 		ucfg.UseLz4Compression = useLz4Compression
+		ucfg.UseLz4CompressionSet = true
 	}
 
 	if useCloudFetch, ok, err := params.extractAsBool("useCloudFetch"); ok {
