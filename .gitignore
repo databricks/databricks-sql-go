@@ -79,7 +79,7 @@ __debug_bin
 # Kernel (SEA) backend build artifacts.
 #
 # The distribution model (see README): this repo commits only the small,
-# platform-independent C header (internal/backend/kernel/include/). The prebuilt
+# platform-independent C header (internal/backend/kernel/databricks_kernel.h). The prebuilt
 # per-platform archives live in the SEPARATE github.com/databricks/databricks-sql-kernel-bindings
 # repo (one nested Go module per platform), which this driver requires in go.mod
 # — so a kernel opt-in `go get` build needs no build step. The committed header

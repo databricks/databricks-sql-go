@@ -12,7 +12,7 @@
 // The backend, operation, and rows layers live in sibling files.
 //
 // Link contract. This file owns the compile side: the C header is committed at
-// ${SRCDIR}/include/databricks_kernel.h and pulled in via the #cgo CFLAGS below.
+// ${SRCDIR}/databricks_kernel.h so go mod vendor includes it with the package.
 // The link side lives OUT of this repo: each cgo_<os>[_<arch>].go beside this
 // file blank-imports the matching per-platform module from the separate
 // github.com/databricks/databricks-sql-kernel-bindings repo, and cgo collects
@@ -29,7 +29,6 @@
 package kernel
 
 /*
-#cgo CFLAGS: -I${SRCDIR}/include
 #include <stdlib.h>
 #include "databricks_kernel.h"
 */
