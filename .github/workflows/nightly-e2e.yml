@@ -172,9 +172,7 @@ jobs:
       - name: Cache kernel static lib
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: |
-            internal/backend/kernel/lib
-            internal/backend/kernel/include
+          path: internal/backend/kernel/lib
           key: ${{ runner.os }}-kernellib-${{ hashFiles('KERNEL_REV', 'rust-toolchain.toml') }}
 
       - name: Cache cargo + kernel build tree

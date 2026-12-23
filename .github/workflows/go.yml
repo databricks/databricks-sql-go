@@ -230,9 +230,7 @@ jobs:
       - name: Cache kernel static lib
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: |
-            internal/backend/kernel/lib
-            internal/backend/kernel/include
+          path: internal/backend/kernel/lib
           key: ${{ runner.os }}-kernellib-${{ hashFiles('KERNEL_REV', 'rust-toolchain.toml') }}
 
       # Cache the cargo registry + kernel build tree so a cache miss on the .a
@@ -277,3 +275,43 @@ jobs:
         env:
           CGO_LDFLAGS: -L${{ github.workspace }}/internal/backend/kernel/lib/linux_amd64 -l:libdatabricks_sql_kernel.a
         run: CGO_ENABLED=1 go vet -tags databricks_kernel,e2e .
+
+      - name: Verify vendored kernel build
+        shell: bash
+        run: |
+          set -euo pipefail
+          tmp="$(mktemp -d)"
+          trap 'rm -rf "$tmp"' EXIT
+          go_ver="$(awk '/^go / {print $2; exit}' go.mod)"
+          cat > "$tmp/go.mod" <<EOF
+          module example.com/kernel-vendor-check
+
+          go ${go_ver}
+
+          require github.com/databricks/databricks-sql-go/v2 v2.0.0
+
+          replace github.com/databricks/databricks-sql-go/v2 => ${GITHUB_WORKSPACE}
+          EOF
+          while read -r mod; do
+            stub="$tmp/stubs/$(basename "$mod")"
+            mkdir -p "$stub"
+            printf 'module %s\n\ngo %s\n' "$mod" "$go_ver" > "$stub/go.mod"
+            printf 'package stub\n' > "$stub/stub.go"
+            printf 'replace %s => %s\n' "$mod" "$stub" >> "$tmp/go.mod"
+          done < <(awk '$1 ~ /^github\.com\/databricks\/databricks-sql-kernel-bindings\/lib\// && $1 !~ /\/linux_amd64$/ {print $1}' go.mod)
+          cat > "$tmp/main.go" <<'EOF'
+          package main
+
+          import _ "github.com/databricks/databricks-sql-go/v2"
+
+          func main() {}
+          EOF
+          (
+            cd "$tmp"
+            go mod tidy
+            go mod vendor
+            test -f vendor/github.com/databricks/databricks-sql-go/v2/internal/backend/kernel/databricks_kernel.h
+            CGO_ENABLED=1 \
+              CGO_LDFLAGS="-L${GITHUB_WORKSPACE}/internal/backend/kernel/lib/linux_amd64 -l:libdatabricks_sql_kernel.a" \
+              go build -mod=vendor -tags databricks_kernel -o /dev/null .
+          )

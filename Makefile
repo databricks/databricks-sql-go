@@ -98,7 +98,7 @@ KERNEL_GOARCH     = $(shell go env GOARCH)
 KERNEL_GOHOSTOS   = $(shell go env GOHOSTOS)
 KERNEL_GOHOSTARCH = $(shell go env GOHOSTARCH)
 KERNEL_LIB_DIR    = internal/backend/kernel/lib/$(KERNEL_GOOS)_$(KERNEL_GOARCH)
-KERNEL_INC_DIR    = internal/backend/kernel/include
+KERNEL_INC_DIR    = internal/backend/kernel
 KERNEL_GO         = CGO_ENABLED=1 go
 KERNEL_TAGS       = -tags databricks_kernel
 KERNEL_LOCAL_LDFLAGS = -L$(abspath $(KERNEL_LIB_DIR)) -l:libdatabricks_sql_kernel.a
