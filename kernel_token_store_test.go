@@ -51,6 +51,10 @@ func TestValidateKernelConfigTokenStore(t *testing.T) {
 			c.AccessToken = ""
 			c.Authenticator = fakeM2MAuth{id: "client", secret: "secret"}
 		}},
+		{"external authenticator", func(c *config.Config) {
+			c.AccessToken = ""
+			c.Authenticator = nonPATAuth{}
+		}},
 	} {
 		t.Run(tc.name+" rejects a token store", func(t *testing.T) {
 			c := baseKernelConfig()
