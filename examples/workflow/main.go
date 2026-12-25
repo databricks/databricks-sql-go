@@ -33,8 +33,8 @@ func main() {
 	}
 
 	// programmatically initializes the connector
-	// another way is to use a DNS. In this case the equivalent DNS would be:
-	// "token:<my_token>@hostname:port/http_path?catalog=hive_metastore&schema=default&timeout=60&maxRows=10&&timezone=America/Sao_Paulo&ANSI_MODE=true"
+	// another way is to use a DSN. In this case the equivalent DSN would be:
+	// "token:<my_token>@hostname:port/http_path?catalog=hive_metastore&schema=default&timeout=60&maxRows=10&timezone=America/Sao_Paulo&ANSI_MODE=true"
 	connector, err := dbsql.NewConnector(
 		// minimum configuration
 		dbsql.WithServerHostname(os.Getenv("DATABRICKS_HOST")),
@@ -85,7 +85,7 @@ func main() {
 	// the "github.com/databricks/databricks-sql-go/v2/driverctx" has some functions to help set the context for the driver
 	ogCtx := dbsqlctx.NewContextWithCorrelationId(context.Background(), "workflow-example")
 
-	// sets the timeout to 30 seconds. More than that we ping will fail. The default is 15 seconds
+	// sets the timeout to 30 seconds. More than that the ping will fail. The default is 15 seconds
 	ctx1, cancel := context.WithTimeout(ogCtx, 30*time.Second)
 	defer cancel()
 	if err := db.PingContext(ctx1); err != nil {

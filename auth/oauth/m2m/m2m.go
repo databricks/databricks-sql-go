@@ -54,7 +54,7 @@ func (c *authClient) M2MScopes() []string {
 }
 
 // Auth will start the OAuth Authorization Flow to authenticate the cli client
-// using the users credentials in the browser. Compatible with SSO.
+// using the user's credentials in the browser. Compatible with SSO.
 func (c *authClient) Authenticate(r *http.Request) error {
 	c.mx.Lock()
 	defer c.mx.Unlock()

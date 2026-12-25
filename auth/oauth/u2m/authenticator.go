@@ -92,7 +92,7 @@ type u2mAuthenticator struct {
 func (c *u2mAuthenticator) U2MClientID() string { return c.clientID }
 
 // Auth will start the OAuth Authorization Flow to authenticate the cli client
-// using the users credentials in the browser. Compatible with SSO.
+// using the user's credentials in the browser. Compatible with SSO.
 func (c *u2mAuthenticator) Authenticate(r *http.Request) error {
 	c.mx.Lock()
 	defer c.mx.Unlock()
@@ -216,7 +216,7 @@ func (tsp *tokenSourceProvider) ServeHTTP(w http.ResponseWriter, r *http.Request
 		code:    r.URL.Query().Get("code"),
 	}
 
-	// Send the response back to the to cli
+	// Send the response back to the cli
 	defer func() { tsp.authDoneCh <- resp }()
 
 	// Do some checking of the response here to show more relevant content
