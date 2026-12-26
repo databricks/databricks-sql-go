@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"fmt"
 	"math"
+	"net"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -220,8 +221,12 @@ func (c *Config) EffectiveSessionParams() map[string]string {
 
 // ToEndpointURL generates the endpoint URL from Config that a Thrift client will connect to
 func (c *Config) ToEndpointURL() (string, error) {
-	var userInfo string
-	endpointUrl := fmt.Sprintf("%s://%s%s:%d%s", c.Protocol, userInfo, c.Host, c.Port, c.HTTPPath)
+	// ParseDSN strips IPv6 brackets, but WithServerHostname may retain them.
+	host := c.Host
+	if strings.Contains(host, ":") && net.ParseIP(host) != nil {
+		host = "[" + host + "]"
+	}
+	endpointUrl := fmt.Sprintf("%s://%s:%d%s", c.Protocol, host, c.Port, c.HTTPPath)
 	if c.Host == "" {
 		return endpointUrl, errors.New("databricks: missing Hostname")
 	}
