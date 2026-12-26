@@ -34,6 +34,103 @@ func TestKernelCloudFetchDisabledPreservesUnsupportedServerError(t *testing.T) {
 	}
 }
 
+// Test plan: omitted and explicit compression choices reach the SEA wire through
+// both direct kernel connections and automatic backend recovery.
+func TestKernelLz4Compression(t *testing.T) {
+	for _, automaticRecovery := range []bool{false, true} {
+		for _, tc := range []struct {
+			name       string
+			options    []ConnOption
+			compressed bool
+		}{
+			{"omitted", nil, true},
+			{"disabled", []ConnOption{WithLz4Compression(false), WithSessionParams(map[string]string{"LZ4_COMPRESSION_ENABLED": "true"})}, false},
+			{"enabled", []ConnOption{WithSessionParams(map[string]string{"lz4_compression_enabled": "false", "LZ4_COMPRESSION_ENABLED": "false"}), WithLz4Compression(true)}, true},
+		} {
+			t.Run(fmt.Sprintf("%s/recovery=%t", tc.name, automaticRecovery), func(t *testing.T) {
+				defer warehouse_cache.ClearCache()
+				sessions := make(chan map[string]any, 1)
+				executions := make(chan map[string]any, 1)
+				server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					w.Header().Set("Content-Type", "application/json")
+					switch {
+					case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/sessions"):
+						var body struct {
+							SessionConfs map[string]any `json:"session_confs"`
+						}
+						if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+							http.Error(w, err.Error(), http.StatusBadRequest)
+							return
+						}
+						select {
+						case sessions <- body.SessionConfs:
+						default:
+							t.Error("unexpected extra session request")
+						}
+						_, _ = io.WriteString(w, `{"session_id":"test-session"}`)
+					case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/statements"):
+						var body map[string]any
+						if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+							http.Error(w, err.Error(), http.StatusBadRequest)
+							return
+						}
+						select {
+						case executions <- body:
+						default:
+							t.Error("unexpected extra execution request")
+						}
+						_, _ = io.WriteString(w, `{"statement_id":"test-statement","status":{"state":"FAILED","sql_state":"42000","error":{"error_code":"INVALID_PARAMETER_VALUE","message":"fixture statement rejected"}}}`)
+					default:
+						_, _ = io.WriteString(w, `{}`)
+					}
+				}))
+				defer server.Close()
+				options := []ConnOption{
+					WithServerHostname(server.URL), WithHTTPPath("/sql/1.0/warehouses/test"),
+					WithAccessToken("test-token"), WithUseKernel(true),
+					WithSkipTLSHostVerify(), WithRetries(-1, time.Millisecond, time.Millisecond),
+				}
+				dbConnector, err := NewConnector(append(options, tc.options...)...)
+				require.NoError(t, err)
+				if automaticRecovery {
+					c := dbConnector.(*connector)
+					c.cfg.UseKernel = false
+					c.thriftBackendFactory = func(context.Context, *config.Config, *http.Client) (backend.Backend, error) {
+						sqlState := "KP001"
+						return &fakeThriftBackend{openSessionErr: client.CheckOpenSessionStatus(&cli_service.TOpenSessionResp{
+							Status: &cli_service.TStatus{StatusCode: cli_service.TStatusCode_ERROR_STATUS, SqlState: &sqlState},
+						})}, nil
+					}
+				}
+				db := sql.OpenDB(dbConnector)
+				defer db.Close() //nolint:errcheck
+				ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+				defer cancel()
+				_, err = db.ExecContext(ctx, "SELECT 1")
+				require.ErrorContains(t, err, "fixture statement rejected")
+				select {
+				case body := <-executions:
+					if tc.compressed {
+						require.Equal(t, "LZ4_FRAME", body["result_compression"])
+					} else {
+						require.Contains(t, []any{nil, "NONE"}, body["result_compression"])
+					}
+				default:
+					t.Fatal("no execution request observed")
+				}
+				select {
+				case body := <-sessions:
+					for key := range body {
+						require.False(t, strings.EqualFold(key, "lz4_compression_enabled"), "client setting reached the server")
+					}
+				default:
+					t.Fatal("no session request observed")
+				}
+			})
+		}
+	}
+}
+
 func testKernelCloudFetchDisabledUnsupportedServer(t *testing.T, automaticRecovery, rejectSession bool) {
 	t.Helper()
 	defer warehouse_cache.ClearCache()

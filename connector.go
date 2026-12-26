@@ -541,6 +541,17 @@ func WithCloudFetch(useCloudFetch bool) ConnOption {
 	}
 }
 
+// WithLz4Compression controls LZ4 result compression for the connection.
+// When omitted, Thrift defaults to false and the kernel defaults to true.
+// An explicit value overrides the kernel's raw lz4_compression_enabled session
+// setting. Decoding follows the server's result metadata on both backends.
+func WithLz4Compression(enabled bool) ConnOption {
+	return func(c *config.Config) {
+		c.UseLz4Compression = enabled
+		c.UseLz4CompressionSet = true
+	}
+}
+
 // WithMaxDownloadThreads sets up maximum download threads for cloud fetch.
 // When unset, Thrift defaults to 10 and the kernel defaults to 16.
 // An explicit value <= 0 logs a warning and uses 10.

@@ -38,6 +38,7 @@ Supported optional connection parameters can be specified in param=value and inc
   - timeout: Adds timeout (in seconds) for the server query execution. Default is no timeout
   - userAgentEntry: Used to identify partners. Set as a string with format <isv-name+product-name>
   - useCloudFetch: Used to enable cloud fetch for the query execution. Default is true
+  - useLz4Compression: Controls LZ4 result compression for the connection. Defaults to false on Thrift and true on the kernel. An explicit value overrides the kernel's raw lz4_compression_enabled session setting
   - maxDownloadThreads: Sets the CloudFetch download window on both backends. When unset, defaults to 10 on Thrift and 16 on the kernel; an explicit value <= 0 logs a warning and uses 10
   - useArrowNativeDecimal: Returns DECIMAL columns as native Arrow decimal128 (via GetArrowBatches); when scanned through database/sql they are returned as lossless strings. Default is false
   - reportUnknownRowsAffected: Makes RowsAffected return (0, errors.ErrRowsAffectedUnknown) when no count is reported. Default is false
@@ -91,6 +92,7 @@ Supported functional options include:
   - WithClientQueryTimeout(<timeout> Duration). Bounds client-side statement execution on the kernel backend. Omitted preserves the legacy 600s ceiling; zero or the maximum Duration is unlimited. Requires WithUseKernel(true). Optional
   - WithUserAgentEntry(<isv-name+product-name> string). Used to identify partners. Optional
   - WithCloudFetch (bool). Used to enable cloud fetch for the query execution. Default is true. Optional
+  - WithLz4Compression(bool). Controls LZ4 result compression for the connection. Defaults to false on Thrift and true on the kernel. Overrides the kernel's raw lz4_compression_enabled session setting. Optional
   - WithMaxDownloadThreads (<num_threads> int). Sets the CloudFetch download window on both backends. When unset, defaults to 10 on Thrift and 16 on the kernel; an explicit value <= 0 logs a warning and uses 10. Optional
   - WithReportUnknownRowsAffected(bool). Makes RowsAffected return (0, errors.ErrRowsAffectedUnknown) when no count is reported. Default is false. Optional
   - WithAuthenticator (<authenticator> auth.Authenticator). Sets up authentication. Required if neither access token or client credentials are provided.
