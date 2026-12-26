@@ -102,8 +102,12 @@ func inferTypes(params []Parameter) {
 }
 
 func inferType(param *Parameter) {
-	if param.Value != nil && reflect.ValueOf(param.Value).Kind() == reflect.Pointer {
-		param.Value = reflect.ValueOf(param.Value).Elem().Interface()
+	if v := reflect.ValueOf(param.Value); v.Kind() == reflect.Pointer {
+		if v.IsNil() {
+			param.Value = nil
+		} else {
+			param.Value = v.Elem().Interface()
+		}
 		inferType(param)
 		return
 	}
