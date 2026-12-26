@@ -976,3 +976,18 @@ func TestConfig_DeepCopy(t *testing.T) {
 		}
 	})
 }
+
+func TestDeepCopyFixedZone(t *testing.T) {
+	for _, name := range []string{"", "custom-offset", "UTC"} {
+		loc := time.FixedZone(name, 19800)
+		cfg := UserConfig{Location: loc}
+		copied := cfg.DeepCopy()
+		if copied.Location == nil {
+			t.Fatalf("lost location %q", name)
+		}
+		gotName, gotOffset := time.Unix(0, 0).In(copied.Location).Zone()
+		if gotName != name || gotOffset != 19800 {
+			t.Errorf("zone = (%q, %d), want (%q, 19800)", gotName, gotOffset, name)
+		}
+	}
+}
