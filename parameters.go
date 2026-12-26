@@ -235,6 +235,9 @@ func convertNamedValuesToParams(values []driver.NamedValue) ([]backend.Param, er
 }
 
 func inferDecimalType(d string) (t string) {
+	if len(d) > 0 && (d[0] == '-' || d[0] == '+') {
+		d = d[1:]
+	}
 	var overall int
 	var after int
 	if strings.HasPrefix(d, "0.") {
