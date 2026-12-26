@@ -6,6 +6,7 @@ import (
 	"database/sql/driver"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -482,7 +483,8 @@ func WithSessionParams(params map[string]string) ConnOption {
 				}
 			}
 		}
-		c.SessionParams = params
+		// Later options such as WithQueryTags must only modify this connector.
+		c.SessionParams = maps.Clone(params)
 	}
 }
 
