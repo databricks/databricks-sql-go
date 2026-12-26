@@ -230,13 +230,14 @@ func (ri *arrowRecordIterator) getBatchIterator() error {
 // Create a new batch iterator from a page of the result set
 func (ri *arrowRecordIterator) newBatchIterator(fr *cli_service.TFetchResultsResp) (BatchIterator, error) {
 	rowSet := fr.Results
+	cfg := configForResult(&ri.cfg, fr.ResultSetMetadata)
 	if len(rowSet.ResultLinks) > 0 {
 		schemaBytes := ri.arrowSchemaBytes
 		// Only schemas inferred by the loader or inline conversion omit the override.
 		if ri.schemaInferred {
 			schemaBytes = nil
 		}
-		return NewCloudBatchIterator(ri.ctx, rowSet.ResultLinks, rowSet.StartRowOffset, schemaBytes, &ri.cfg, nil)
+		return NewCloudBatchIterator(ri.ctx, rowSet.ResultLinks, rowSet.StartRowOffset, schemaBytes, cfg, nil)
 	} else {
 		if len(ri.arrowSchemaBytes) == 0 && ri.loadSchema != nil && fr.ResultSetMetadata != nil {
 			schemaBytes, err := GetArrowSchemaBytes(ri.ctx, fr.ResultSetMetadata, ri.cfg.ArrowConfig)
@@ -246,7 +247,7 @@ func (ri *arrowRecordIterator) newBatchIterator(fr *cli_service.TFetchResultsRes
 			ri.arrowSchemaBytes = schemaBytes
 			ri.schemaInferred = len(fr.ResultSetMetadata.ArrowSchema) == 0
 		}
-		return NewLocalBatchIterator(ri.ctx, rowSet.ArrowBatches, rowSet.StartRowOffset, ri.arrowSchemaBytes, &ri.cfg)
+		return NewLocalBatchIterator(ri.ctx, rowSet.ArrowBatches, rowSet.StartRowOffset, ri.arrowSchemaBytes, cfg)
 	}
 }
 

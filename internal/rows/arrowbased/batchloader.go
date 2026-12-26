@@ -32,6 +32,17 @@ type IPCStreamIterator interface {
 	Close()
 }
 
+// configForResult keeps the server's encoding separate from the connection's
+// advertised capability, which may be shared by concurrent queries.
+func configForResult(cfg *config.Config, metadata *cli_service.TGetResultSetMetadataResp) *config.Config {
+	var result config.Config
+	if cfg != nil {
+		result = *cfg
+	}
+	result.UseLz4Compression = metadata != nil && metadata.GetLz4Compressed()
+	return &result
+}
+
 // positionedIPCStreamIterator is an optional extension of IPCStreamIterator for
 // streams that carry server-declared positioning metadata alongside each IPC
 // payload. It is implemented ONLY by the CloudFetch iterator: CloudFetch result

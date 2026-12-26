@@ -599,3 +599,23 @@ var _ http.RoundTripper = mockRoundTripper{}
 func (m mockRoundTripper) RoundTrip(*http.Request) (*http.Response, error) {
 	return &http.Response{StatusCode: 200}, nil
 }
+
+func TestLz4CompressionOptions(t *testing.T) {
+	for _, test := range []struct {
+		name    string
+		options []ConnOption
+		want    bool
+	}{
+		{name: "default"},
+		{name: "enabled", options: []ConnOption{WithLz4Compression(true)}, want: true},
+		{name: "disabled", options: []ConnOption{WithLz4Compression(true), WithLz4Compression(false)}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			conn, err := NewConnector(test.options...)
+			require.NoError(t, err)
+			cfg := conn.(*connector).cfg
+			require.Equal(t, test.want, cfg.UseLz4Compression)
+			require.Equal(t, test.want, cfg.DeepCopy().UseLz4Compression)
+		})
+	}
+}

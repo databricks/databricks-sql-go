@@ -6,10 +6,10 @@
 # Mode 1 (source build, the default and the only thing that works today): clone
 # the kernel at the pinned KERNEL_REV, `cargo build` a self-contained static
 # archive with pure-Rust TLS, and drop the .a + C header where the per-platform
-# cgo_<os>.go files link them (${SRCDIR}/lib/<os>_<arch> and ${SRCDIR}/include,
-# both .gitignore'd). Kernel releases publish no binary assets yet, so building
-# from a pinned commit is the current distribution model (mirrors the ODBC
-# driver's Corrosion-from-source build).
+# cgo_<os>.go files expect them (${SRCDIR}/lib/<os>_<arch> and
+# ${SRCDIR}/databricks_kernel.h). Kernel releases publish no binary assets yet,
+# so building from a pinned commit is the current distribution model (mirrors
+# the ODBC driver's Corrosion-from-source build).
 #
 # Local override: set KERNEL_LOCAL_A (and optionally KERNEL_LOCAL_HEADER) to
 # copy an already-built archive instead of cloning + building — the analogue of
@@ -23,7 +23,7 @@
 #   KERNEL_REPO       git URL of the kernel repo
 #   KERNEL_SRC        working dir for the kernel checkout (gitignored)
 #   KERNEL_LIB_DIR    dest dir for the .a (…/lib/<os>_<arch>)
-#   KERNEL_INC_DIR    dest dir for the header (…/include)
+#   KERNEL_INC_DIR    dest dir for the header (internal/backend/kernel)
 # Optional env:
 #   KERNEL_LOCAL_A        path to a prebuilt libdatabricks_sql_kernel.a to copy
 #   KERNEL_LOCAL_HEADER   path to a databricks_kernel.h to copy (defaults to a
