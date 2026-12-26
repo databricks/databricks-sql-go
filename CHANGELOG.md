@@ -2,12 +2,14 @@
 
 ## Unreleased
 
-- Preserve the numeric `?o=<workspace-id>` routing parameter on the HTTP path when parsing a warehouse DSN ([#629](https://github.com/databricks/databricks-sql-go/issues/629)).
-
+- Honor `WithLz4Compression` and `useLz4Compression` on the kernel backend. Omission preserves its enabled default; an explicit value overrides the raw session setting.
+- Move `databricks_kernel.h` into `internal/backend/kernel/` so kernel-enabled builds succeed after `go mod vendor` (databricks/databricks-sql-go#635).
+- Add the opt-in `WithLz4Compression` connector option and `useLz4Compression` DSN parameter for Thrift result compression. CloudFetch files and inline Arrow batches follow the server's compression metadata, including uncompressed responses.
 - **Behavior change:** The kernel backend now calls custom authenticators and token providers on workspace requests, including after automatic Reyden recovery. Federated tokens refresh and are exchanged using the kernel's TLS and proxy settings.
 - **Behavior change:** On Thrift, configuring `WithFederatedTokenProvider` before `WithServerHostname` now exchanges eligible tokens against the configured host instead of attempting an empty host and falling back to the raw token.
 - **Behavior change:** On the kernel backend, `Rows.Close` now waits for the server to close the statement and returns any close error, as on Thrift.
 - **Behavior change:** The kernel backend now runs Volume PUT, GET and REMOVE instead of rejecting them with `ErrNotSupportedByKernel`. With the staging context, the kernel transfers the file during execution, and local paths, with symlinks resolved, must be within the staging folders.
+- Preserve the numeric `?o=<workspace-id>` routing parameter on the HTTP path when parsing a warehouse DSN ([#629](https://github.com/databricks/databricks-sql-go/issues/629)).
 
 ## v2.1.0 (2026-12-09)
 

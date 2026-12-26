@@ -67,7 +67,7 @@ If you use the Arrow batch API, migrate Arrow imports from
 ## Cloning the repository
 
 This repo is **small**: for the SEA/kernel backend it commits only the C header
-(`internal/backend/kernel/include/databricks_kernel.h`). The **prebuilt kernel archives**
+(`internal/backend/kernel/databricks_kernel.h`). The **prebuilt kernel archives**
 (per-platform `libdatabricks_sql_kernel.a`, ~60–95 MB each) live in a separate repo,
 [`databricks-sql-kernel-bindings`](https://github.com/databricks/databricks-sql-kernel-bindings),
 one Go module per platform. The driver `require`s them, so `go get` pulls only your
@@ -346,6 +346,7 @@ parallel via cloud storage
 | DSN parameter | Connector option | Protocol | Default | Description |
 |---|---|---|---|---|
 | `useCloudFetch` | `WithCloudFetch` | Both | `true` | Enable Cloud Fetch. Set to false to fetch results through the SQL connection without direct cloud-storage access. |
+| `useLz4Compression` | `WithLz4Compression` | Both | Thrift `false`; kernel `true` | Control LZ4 result compression for the connection. Decoding follows the response metadata. An explicit value overrides the kernel's raw `lz4_compression_enabled` session setting. |
 | `maxDownloadThreads` | `WithMaxDownloadThreads` | Both | Thrift `10`; kernel `16` | CloudFetch download window. On the kernel, bounds downloading and queued chunks ahead of consumption, excluding consumer buffers. Not a byte limit. An explicit value <= 0 warns and uses 10. |
 | | `WithKernelMaxChunksInMemory(n)` | SEA only | `maxDownloadThreads` when set; otherwise `16` | Positive values override the standard setting and raw chunk session parameters. |
 
@@ -360,6 +361,8 @@ On the Thrift backend:
 
 ```
 token:<pat>@<host>:443[path]?useCloudFetch=true&maxDownloadThreads=3
+# opt into LZ4 result compression:
+token:<pat>@<host>:443[path]?useLz4Compression=true
 # or disable it entirely:
 token:<pat>@<host>:443[path]?useCloudFetch=false
 ```

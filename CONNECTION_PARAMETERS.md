@@ -200,6 +200,7 @@ an internal setting) and non-Arrow values also retain legacy session-location pa
 | DSN parameter | Connector option | Thrift | Kernel | Default | Notes |
 |---|---|:---:|:---:|---|---|
 | `useCloudFetch` | `WithCloudFetch` | ✅ | ✅ | `true` | Set false to fetch complete results through the SQL connection without direct cloud-storage access. |
+| `useLz4Compression` | `WithLz4Compression` | ✅ | ✅ | Thrift `false`; kernel `true` | Control LZ4 result compression for the connection. Decoding follows the response metadata. An explicit value overrides the kernel's raw `lz4_compression_enabled` session setting. |
 | `maxDownloadThreads` | `WithMaxDownloadThreads` | ✅ | ✅ | Thrift `10`; kernel `16` | CloudFetch download window. On the kernel, bounds downloading and queued chunks ahead of consumption, excluding consumer buffers. Not a byte limit. An explicit value <= 0 warns and uses 10. |
 | | `WithKernelMaxChunksInMemory(n)` | ❌ | ✅ | `maxDownloadThreads` when set; otherwise `16` | Positive values override the standard setting and raw chunk session parameters. |
 
