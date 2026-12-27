@@ -97,6 +97,32 @@ func inferTypes(params []Parameter) {
 		param := &params[i]
 		if param.Type == SqlUnkown {
 			inferType(param)
+		} else {
+			normalizeTypedValue(param)
+		}
+	}
+}
+
+// normalizeTypedValue prepares the value of a parameter with an explicit type.
+// Without it, pointers are sent as addresses and time.Time values use Go's
+// default format, which the server cannot parse as a DATE or TIMESTAMP.
+func normalizeTypedValue(param *Parameter) {
+	if v := reflect.ValueOf(param.Value); v.Kind() == reflect.Pointer {
+		if v.IsNil() {
+			param.Value = nil
+			param.Type = SqlVoid
+			return
+		}
+		param.Value = v.Elem().Interface()
+		normalizeTypedValue(param)
+		return
+	}
+
+	if t, ok := param.Value.(time.Time); ok {
+		if param.Type == SqlDate {
+			param.Value = t.Format("2006-01-02")
+		} else {
+			param.Value = t.Format(time.RFC3339Nano)
 		}
 	}
 }
