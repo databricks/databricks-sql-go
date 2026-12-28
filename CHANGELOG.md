@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Prevent Thrift Arrow batch iteration from returning premature EOF when an IPC stream contains only a schema and no record batches.
+
 - Honor `WithLz4Compression` and `useLz4Compression` on the kernel backend. Omission preserves its enabled default; an explicit value overrides the raw session setting.
 - Move `databricks_kernel.h` into `internal/backend/kernel/` so kernel-enabled builds succeed after `go mod vendor` (databricks/databricks-sql-go#635).
 - Add the opt-in `WithLz4Compression` connector option and `useLz4Compression` DSN parameter for Thrift result compression. CloudFetch files and inline Arrow batches follow the server's compression metadata, including uncompressed responses.
