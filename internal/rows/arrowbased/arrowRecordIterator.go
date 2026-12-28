@@ -55,30 +55,28 @@ var _ rows.ArrowBatchIterator = (*arrowRecordIterator)(nil)
 
 // Retrieve the next arrow record
 func (ri *arrowRecordIterator) Next() (arrow.RecordBatch, error) {
-	if !ri.HasNext() {
-		// returning EOF indicates that there are no more records to iterate
-		return nil, io.EOF
+	for ri.HasNext() {
+		// Report a failed page fetch rather than treating it as EOF (#507).
+		if err := ri.takePendingErr(); err != nil {
+			return nil, err
+		}
+
+		if err := ri.getCurrentBatch(); err != nil {
+			return nil, err
+		}
+
+		// A valid IPC stream may contain only a schema, with no records.
+		// Skip that batch without treating it as the end of the result set.
+		if !ri.currentBatch.HasNext() {
+			continue
+		}
+
+		r, err := ri.currentBatch.Next()
+		ri.checkFinished()
+		return r, err
 	}
 
-	// If advancing the result page failed, surface that error rather than
-	// masking a failed page fetch as a normal end-of-results. See #507. The
-	// error is reported once and then the iterator is finished.
-	if err := ri.takePendingErr(); err != nil {
-		return nil, err
-	}
-
-	// make sure we have the current batch
-	err := ri.getCurrentBatch()
-	if err != nil {
-		return nil, err
-	}
-
-	// return next record in current batch
-	r, err := ri.currentBatch.Next()
-
-	ri.checkFinished()
-
-	return r, err
+	return nil, io.EOF
 }
 
 // takePendingErr returns the pending page-fetch error, if any, and marks it as
