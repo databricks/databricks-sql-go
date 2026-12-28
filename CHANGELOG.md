@@ -1,6 +1,7 @@
 # Release History
 
 ## Unreleased
+- Reduce temporary allocations when downloading known-length Thrift CloudFetch result files.
 
 - Honor `WithLz4Compression` and `useLz4Compression` on the kernel backend. Omission preserves its enabled default; an explicit value overrides the raw session setting.
 - Move `databricks_kernel.h` into `internal/backend/kernel/` so kernel-enabled builds succeed after `go mod vendor` (databricks/databricks-sql-go#635).
