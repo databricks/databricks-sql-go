@@ -5,7 +5,8 @@
 package decimalfmt
 
 import (
-	"math/big"
+	"math/bits"
+	"strconv"
 
 	"github.com/apache/arrow-go/v18/arrow/decimal128"
 )
@@ -26,8 +27,7 @@ const decMaxLen = 48
 // treated as scale 0 rather than panicking.
 //
 // It allocates only the returned string (the digit rendering uses a stack
-// scratch, no math/big for magnitudes that fit in a uint64 — i.e. every
-// DECIMAL(≤18) and most DECIMAL(≤38) values). See Append for the zero-copy form.
+// scratch without math/big). See Append for the reused-buffer form.
 func ExactString(n decimal128.Num, scale int32) string {
 	var buf [decMaxLen]byte
 	return string(Append(buf[:0], n, scale))
@@ -41,8 +41,8 @@ func ExactString(n decimal128.Num, scale int32) string {
 // The magnitude is rendered from the unscaled integer with no heap allocation
 // when it fits in a uint64 (the common case: |unscaled| < 2^64 covers every
 // DECIMAL(≤18) and every DECIMAL(≤38) value whose magnitude stays under 2^64).
-// A true 128-bit magnitude (DECIMAL(20+) with a very large value) falls back to
-// math/big, matching the old renderer's output exactly.
+// Wider magnitudes are split into two uint64 decimal chunks, so even
+// DECIMAL(38) values need no temporary heap allocation.
 func Append(dst []byte, n decimal128.Num, scale int32) []byte {
 	neg := n.Sign() < 0
 	abs := n
@@ -71,11 +71,19 @@ func Append(dst []byte, n decimal128.Num, scale int32) []byte {
 		return appendPlaced(dst, tmp[i:], neg, scale)
 	}
 
-	// Slow path: true 128-bit magnitude. Rare (only DECIMAL values ≥ 2^64), so a
-	// math/big allocation here is acceptable; the digit placement is identical.
-	mag := new(big.Int).Abs(n.BigInt())
+	// Split the unsigned magnitude at 10^19. The high word is at most 2^63
+	// (including the minimum signed 128-bit value), strictly below 10^19,
+	// so the quotient fits in uint64 and Div64 cannot overflow.
+	const chunk = uint64(10000000000000000000)
+	hi, lo := bits.Div64(uint64(abs.HighBits()), abs.LowBits(), chunk)
 	var tmp [40]byte // 2^127 has 39 decimal digits
-	return appendPlaced(dst, mag.Append(tmp[:0], 10), neg, scale)
+	var tail [20]byte
+	digits := strconv.AppendUint(tmp[:0], hi, 10)
+	lowDigits := strconv.AppendUint(tail[:0], lo, 10)
+	const zeros = "0000000000000000000"
+	digits = append(digits, zeros[:19-len(lowDigits)]...)
+	digits = append(digits, lowDigits...)
+	return appendPlaced(dst, digits, neg, scale)
 }
 
 // appendPlaced writes the sign and the magnitude digits into dst with the decimal
