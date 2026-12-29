@@ -39,6 +39,19 @@ var resultIndex int
 
 type ThriftServiceClient struct {
 	*cli_service.TCLIServiceClient
+	// transport is the Thrift transport the client reads its responses from. It holds the body of the last response
+	// open until the next request or Close.
+	transport thrift.TTransport
+}
+
+// Close closes the client's Thrift transport, which closes the body of the last response read. Call it once the client
+// sends no more requests, after the session is closed: until then the last response's HTTP stream stays open and, with
+// a client timeout, a goroutine waits for it until the timeout ends.
+func (tsc *ThriftServiceClient) Close() error {
+	if tsc == nil || tsc.transport == nil {
+		return nil
+	}
+	return tsc.transport.Close()
 }
 
 type contextKey int
@@ -351,7 +364,7 @@ func InitThriftClient(cfg *config.Config, httpclient *http.Client) (*ThriftServi
 	iprot := protocolFactory.GetProtocol(tTrans)
 	oprot := protocolFactory.GetProtocol(tTrans)
 	tclient := cli_service.NewTCLIServiceClient(thrift.NewTStandardClient(iprot, oprot))
-	tsClient := &ThriftServiceClient{tclient}
+	tsClient := &ThriftServiceClient{TCLIServiceClient: tclient, transport: tTrans}
 	return tsClient, nil
 }
 
