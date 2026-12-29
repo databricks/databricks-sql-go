@@ -1,6 +1,6 @@
 # Lessons
 
-<!-- distilled-through: 2026-11-18 -->
+<!-- distilled-through: 2026-12-29 -->
 
 ## Configuration and authentication
 - L-0001 (1×, #446): Verify kernel session parameters and proxies separately from Thrift: kernel allowlists configuration keys and supports HTTP(S) proxies, while Thrift may accept additional keys/schemes.
@@ -15,7 +15,7 @@
 - L-0010 (1×, #479): Validate configuration before cache short-circuits so errors do not depend on global cache state.
 - L-0011 (1×, #485): Match URI schemes case-insensitively with the colon delimiter, then verify the chosen backend accepts the scheme.
 - L-0012 (1×, #484): Functional options storing pointers must allocate a fresh copy inside each application; test reusing one option across two independently mutable objects.
-- L-0013 (3×, #566 #497 #484): Use optional/pointer values or Set flags (set in every entry point and kept by DeepCopy) when omitted differs from explicit zero/false/default, e.g. server rollout overrides or Thrift-prefilled defaults.
+- L-0013 (4×, #644 #566 #497): Use optional/pointer values or Set flags (set in every entry point and kept by DeepCopy) when omitted differs from explicit zero/false/default, e.g. backend-specific defaults; delete case-variant raw session keys before writing the canonical key.
 - L-0014 (1×, #493): Inject broad default OAuth scopes only for an empty caller scope set; never append them to explicit restricted scopes.
 - L-0015 (1×, #493): Check complementary ABI setters before declaring a backend option unsupported because one primary setter lacks the argument.
 - L-0016 (1×, #496): Typed JSON flag getters require stored JSON literals; producers must encode strings/lists and document this representation.
@@ -41,6 +41,7 @@
 - L-0032 (1×, #496): Shared singleflight fetches need detached, bounded contexts; individual waiters honor their own cancellation without aborting shared work.
 - L-0033 (1×, #295 #371): Result downloads deliberately outlive QueryContext cancellation. Preserve the detached rows-fetch contract and bound downloads with explicit timeouts/client options.
 - L-0034 (1×, #555): Retry non-idempotent RPCs on proven pre-send dial failures only; generic transport failures and redirected attempts may have delivered the request.
+- L-0123 (1×, #642): Keep cgo-included C headers in the Go package directory (go mod vendor drops non-Go subdirectories); check in CI by vendoring into a throwaway consumer and building with -mod=vendor.
 
 ## Arrow results and metadata
 - L-0035 (2×, #492): Malformed server rows must return wrapped errors, not panic. Keep ColumnType metadata consistent with produced values and use physical-type fallback when logical conversion is unavailable.
@@ -50,6 +51,7 @@
 - L-0039 (1×, log:2026-11-12): Duplicate-name support can differ between Arrow schemas, struct/cdata imports and IPC. Test both kernel and Thrift boundaries against the current Arrow version.
 - L-0040 (1×, #550 #535): New Arrow code uses github.com/apache/arrow-go/v18 RecordBatch APIs; avoid copying legacy arrow/go/v12 imports.
 - L-0041 (1×, #563 #567): Derive logical result types from field metadata with ColumnTypeInfoForField, including empty SEA string-backed schemas; test zero-row, NULL-only and populated results on both backends.
+- L-0122 (1×, #643 #634): Decode compressed results using each response's compression metadata in a per-result config copy, not the requested option; test requested-but-uncompressed and flag-missing responses on inline, CloudFetch, Arrow batch and IPC paths.
 
 ## Verification and dependencies
 - L-0042 (3×, #458 #510 #567): Compile/vet relevant tagged tests explicitly, including databricks_kernel,e2e where needed, and register E2E names in nightly filters. Default unit tests omit tagged coverage.
@@ -61,11 +63,12 @@
 - L-0048 (1×, #516): Linter fixes must preserve production pointer/value error types; use interface-typed test variables or narrowly justified suppressions.
 - L-0049 (1×, #516): Fork CI without registry credentials must install tools from prebuilt releases rather than go install; keep fork-behavior comments accurate.
 - L-0050 (1×, #525): Allocation/performance changes need AllocsPerRun assertions or benchmarks; output parity alone cannot detect a performance regression.
-- L-0051 (2×, #526 #534 #464): Make targeted go get updates and preserve deliberate indirect security pins/hashes and require-block layout. Revalidate suppressions on tagged/untagged graphs and document security versions/advisories.
+- L-0051 (3×, #656 #534 #526): Make targeted go get updates (no bare go mod tidy) and confirm the go.mod/go.sum diff keeps deliberate indirect security pins, comments, hashes and require-block layout. Revalidate suppressions on tagged/untagged graphs; document advisories.
 - L-0052 (1×, #527): Fast paths need byte/error parity against the original over exhaustive/random inputs and proof the fast path runs; keep expensive sweeps out of short tests.
 - L-0053 (1×, #536): Prove no-storage-egress behavior through a workspace-only CONNECT proxy, asserting complete results and zero blocked attempts.
 - L-0054 (2×, #559 #558 #555): Join test goroutines with bounded cleanup and context cancellation. Synchronize with channels and report callback failures without FailNow/Fatal from foreign goroutines.
 - L-0055 (1×, #561): Root Go files must remain package dbsql/dbsql_test even behind tags; declare developer tools with the go.mod tool directive.
+- L-0124 (1×, #643): Prove transport-level options take effect in E2E with a wrapping RoundTripper that peeks body magic bytes via bufio without consuming them; assert enabled and disabled cases plus full result correctness.
 
 ## Bot workflow
 - L-0056 (1×, #442): Use concrete serving-endpoints/model/invocations MODEL_ENDPOINT URLs; anthropic/invocations produces an invalid translated CLI route.
