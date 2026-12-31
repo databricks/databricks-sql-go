@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Raise the minimum supported Go version from 1.26.11 to 1.26.12 for the December `net/http` and `mime/multipart` security fixes (GO-2026-7037, GO-2026-7039, GO-2026-7049, GO-2026-7051, GO-2026-7052). Go 1.27 users need 1.27.5 or newer for the same fixes.
+- Update `github.com/goccy/go-json`, used by Apache Arrow, from 0.11.0 to 0.12.0 to clear CVE-2026-158876.
 - Honor `WithLz4Compression` and `useLz4Compression` on the kernel backend. Omission preserves its enabled default; an explicit value overrides the raw session setting.
 - Move `databricks_kernel.h` into `internal/backend/kernel/` so kernel-enabled builds succeed after `go mod vendor` (databricks/databricks-sql-go#635).
 - Add the opt-in `WithLz4Compression` connector option and `useLz4Compression` DSN parameter for Thrift result compression. CloudFetch files and inline Arrow batches follow the server's compression metadata, including uncompressed responses.
