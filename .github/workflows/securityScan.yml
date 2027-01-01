@@ -8,11 +8,11 @@ name: Security Scan
 #     summary but don't block merges. Not yet required-to-merge in
 #     branch protection.
 #
-#   - cron (weekly): report ALL findings regardless of severity. Sends
+#   - cron (daily): report ALL findings regardless of severity. Sends
 #     an email with the full sorted list and fails the job on any
 #     finding. The intent is full situational awareness for the team --
 #     emerging MEDIUM risks should be visible before they cross the PR
-#     gate, and the weekly is read by humans, not enforced by code.
+#     gate, and the daily is read by humans, not enforced by code.
 #
 #   - workflow_dispatch: behaves like the cron run (full reporting).
 #
@@ -27,7 +27,7 @@ on:
   pull_request:
     branches: [main]
   schedule:
-    - cron: '0 0 * * 0'  # Run every Sunday at midnight UTC
+    - cron: '0 0 * * *'  # Run every day at midnight UTC
   workflow_dispatch:
 
 permissions:
@@ -114,7 +114,7 @@ jobs:
       # (PR-fail and email) consume these outputs.
       #
       # Two thresholds: PR gating uses CVSS >= 7 (high_count) so we don't
-      # block merges on MEDIUM/LOW noise; the weekly email reports
+      # block merges on MEDIUM/LOW noise; the daily email reports
       # everything (total_findings) so the team has full situational
       # awareness of emerging risk before it crosses the gate.
       - name: Collect findings
@@ -272,9 +272,9 @@ jobs:
           exit 1
 
       # --- Terminal: scheduled/manual event ---
-      # Weekly reports ALL findings (not just CVSS >= 7) so emerging risk is
+      # Daily reports ALL findings (not just CVSS >= 7) so emerging risk is
       # visible before it crosses the PR gate. PR-time is narrower to avoid
-      # blocking on MEDIUM/LOW noise; weekly is broader for situational
+      # blocking on MEDIUM/LOW noise; daily is broader for situational
       # awareness.
       #
       # Notification is intentionally NOT done here: a separate cross-repo
