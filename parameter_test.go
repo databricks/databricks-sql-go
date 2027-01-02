@@ -50,6 +50,20 @@ func TestParameter_Inference(t *testing.T) {
 	})
 }
 
+func TestSignedDecimalPrecision(t *testing.T) {
+	for input, want := range map[string]string{
+		"-0.125": "DECIMAL(3,3)",
+		"+12.30": "DECIMAL(4,2)",
+		"-12345678901234567890123456789012345678": "DECIMAL(38,0)",
+	} {
+		params, err := convertNamedValuesToParams([]driver.NamedValue{{Value: Parameter{Type: SqlDecimal, Value: input}}})
+		require.NoError(t, err)
+		require.Len(t, params, 1)
+		assert.Equal(t, want, params[0].Type)
+		assert.Equal(t, input, *params[0].Value)
+	}
+}
+
 func TestParameter_BigInt(t *testing.T) {
 	t.Run("Should infer int64 as BIGINT", func(t *testing.T) {
 		maxInt64 := int64(9223372036854775807)
