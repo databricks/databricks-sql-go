@@ -330,15 +330,6 @@ func (ucfg UserConfig) DeepCopy() UserConfig {
 			sessionParams[k] = v
 		}
 	}
-	var loccp *time.Location
-	if ucfg.Location != nil {
-		var err error
-		loccp, err = time.LoadLocation(ucfg.Location.String())
-		if err != nil {
-			logger.Warn().Msg("could not copy location")
-		}
-
-	}
 
 	result := UserConfig{
 		Protocol:                  ucfg.Protocol,
@@ -352,7 +343,7 @@ func (ucfg UserConfig) DeepCopy() UserConfig {
 		MaxRows:                   ucfg.MaxRows,
 		QueryTimeout:              ucfg.QueryTimeout,
 		UserAgentEntry:            ucfg.UserAgentEntry,
-		Location:                  loccp,
+		Location:                  ucfg.Location, // Immutable. A name cannot reconstruct a fixed offset.
 		SessionParams:             sessionParams,
 		RetryWaitMin:              ucfg.RetryWaitMin,
 		RetryWaitMax:              ucfg.RetryWaitMax,
