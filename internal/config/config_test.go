@@ -976,3 +976,21 @@ func TestConfig_DeepCopy(t *testing.T) {
 		}
 	})
 }
+
+func TestToEndpointURLIPv6(t *testing.T) {
+	user, err := ParseDSN("token:secret@[::1]:8443/sql/1.0/warehouses/abc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, host := range []string{user.Host, "[::1]"} {
+		cfg := Config{UserConfig: user}
+		cfg.Host = host
+		got, err := cfg.ToEndpointURL()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := "https://[::1]:8443/sql/1.0/warehouses/abc"; got != want {
+			t.Errorf("ToEndpointURL with host %q = %q, want %q", host, got, want)
+		}
+	}
+}
