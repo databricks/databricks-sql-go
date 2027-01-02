@@ -11,10 +11,10 @@ import (
 
 // CachedTokenProvider wraps another provider and caches tokens
 type CachedTokenProvider struct {
-	provider   TokenProvider
-	cache      *Token
-	mutex      sync.RWMutex
-	refreshing bool // prevents thundering herd
+	provider TokenProvider
+	cache    *Token
+	mutex    sync.RWMutex
+	flight   *tokenRefresh
 	// RefreshThreshold determines when to refresh (default 5 minutes before expiry)
 	RefreshThreshold time.Duration
 }
@@ -27,69 +27,77 @@ func NewCachedTokenProvider(provider TokenProvider) *CachedTokenProvider {
 	}
 }
 
+// tokenRefresh shares a refresh result with concurrent callers. Closing done
+// publishes the result to waiters without holding the cache mutex.
+type tokenRefresh struct {
+	done      chan struct{}
+	token     *Token
+	err       error
+	cancelled bool
+}
+
 // GetToken retrieves a token, using cache if available and valid
 func (p *CachedTokenProvider) GetToken(ctx context.Context) (*Token, error) {
-	// Check if context is already cancelled
-	if err := ctx.Err(); err != nil {
-		return nil, fmt.Errorf("cached token provider: context cancelled: %w", err)
-	}
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, fmt.Errorf("cached token provider: context cancelled: %w", err)
+		}
 
-	// Try to get from cache first
-	p.mutex.RLock()
-	cached := p.cache
-	needsRefresh := p.shouldRefresh(cached)
-	isRefreshing := p.refreshing
-	p.mutex.RUnlock()
-
-	// If cache is valid and not being refreshed, return a copy
-	if cached != nil && !needsRefresh {
-		logger.Debug().Msgf("cached token provider: using cached token for provider %s", p.provider.Name())
-		// Return a copy to avoid concurrent modification issues
-		return copyToken(cached), nil
-	}
-
-	// If another goroutine is already refreshing, wait briefly and retry
-	if isRefreshing {
-		time.Sleep(50 * time.Millisecond)
+		// Keep the read-mostly cache hit path concurrent.
 		p.mutex.RLock()
-		cached = p.cache
-		needsRefresh = p.shouldRefresh(cached)
+		cached := p.cache
+		valid := !p.shouldRefresh(cached)
 		p.mutex.RUnlock()
-
-		if cached != nil && !needsRefresh {
+		if valid {
+			logger.Debug().Msgf("cached token provider: using cached token for provider %s", p.provider.Name())
 			return copyToken(cached), nil
 		}
-	}
 
-	// Need to refresh - acquire write lock
-	p.mutex.Lock()
+		p.mutex.Lock()
+		// A refresh may have completed while upgrading to the write lock.
+		if cached := p.cache; !p.shouldRefresh(cached) {
+			p.mutex.Unlock()
+			logger.Debug().Msgf("cached token provider: using cached token for provider %s", p.provider.Name())
+			return copyToken(cached), nil
+		}
+		if flight := p.flight; flight != nil {
+			p.mutex.Unlock()
+			select {
+			case <-ctx.Done():
+				return nil, fmt.Errorf("cached token provider: context cancelled: %w", ctx.Err())
+			case <-flight.done:
+				if err := ctx.Err(); err != nil {
+					return nil, fmt.Errorf("cached token provider: context cancelled: %w", err)
+				}
+				// A cancelled leader must not fail callers whose own contexts
+				// are still valid. Let one of them perform the next refresh.
+				if flight.cancelled {
+					continue
+				}
+				return copyToken(flight.token), flight.err
+			}
+		}
 
-	// Double-check after acquiring write lock
-	if p.cache != nil && !p.shouldRefresh(p.cache) {
+		flight := &tokenRefresh{done: make(chan struct{})}
+		p.flight = flight
 		p.mutex.Unlock()
-		return copyToken(p.cache), nil
-	}
 
-	// Mark as refreshing to prevent other goroutines from also refreshing
-	p.refreshing = true
-	p.mutex.Unlock()
+		logger.Debug().Msgf("cached token provider: fetching new token from provider %s", p.provider.Name())
+		token, err := p.provider.GetToken(ctx)
 
-	// Fetch new token WITHOUT holding the lock
-	logger.Debug().Msgf("cached token provider: fetching new token from provider %s", p.provider.Name())
-	token, err := p.provider.GetToken(ctx)
-
-	// Update cache with result
-	p.mutex.Lock()
-	p.refreshing = false
-	if err != nil {
+		p.mutex.Lock()
+		if err != nil {
+			flight.err = fmt.Errorf("cached token provider: failed to get token: %w", err)
+			flight.cancelled = ctx.Err() != nil
+		} else {
+			flight.token = copyToken(token)
+			p.cache = flight.token
+		}
+		p.flight = nil
+		close(flight.done)
 		p.mutex.Unlock()
-		return nil, fmt.Errorf("cached token provider: failed to get token: %w", err)
+		return copyToken(flight.token), flight.err
 	}
-
-	p.cache = token
-	p.mutex.Unlock()
-
-	return copyToken(token), nil
 }
 
 // copyToken creates a copy of a token to avoid concurrent modification issues
