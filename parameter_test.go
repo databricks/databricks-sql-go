@@ -280,3 +280,18 @@ func TestConvertNamedValuesToParams(t *testing.T) {
 		require.Equal(t, dbsqlerr.ErrMixedNamedAndPositionalParameters, err.Error())
 	})
 }
+
+func TestInferNilPointerParameter(t *testing.T) {
+	var amount *float64
+	for _, value := range []any{amount, &amount} {
+		nv := driver.NamedValue{Value: Parameter{Name: "amount", Value: value}}
+		require.NoError(t, new(conn).CheckNamedValue(&nv))
+
+		params, err := convertNamedValuesToParams([]driver.NamedValue{nv})
+		require.NoError(t, err)
+		require.Len(t, params, 1)
+		assert.Equal(t, "amount", params[0].Name)
+		assert.Equal(t, "VOID", params[0].Type)
+		assert.Nil(t, params[0].Value)
+	}
+}
