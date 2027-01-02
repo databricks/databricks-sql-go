@@ -1,6 +1,7 @@
 package dbsql
 
 import (
+	"database/sql"
 	"database/sql/driver"
 	"strconv"
 	"testing"
@@ -103,6 +104,24 @@ func TestParameter_BigInt(t *testing.T) {
 		require.Equal(t, "INTEGER", *parameters[0].Type)
 		require.Equal(t, "2147483647", *parameters[0].Value.StringValue)
 	})
+}
+
+func TestParameterValuer(t *testing.T) {
+	for _, valid := range []bool{true, false} {
+		nv := driver.NamedValue{Value: Parameter{Name: "label", Value: sql.NullString{String: "hello", Valid: valid}}}
+		require.NoError(t, new(conn).CheckNamedValue(&nv))
+		params, err := convertNamedValuesToParams([]driver.NamedValue{nv})
+		require.NoError(t, err)
+		require.Len(t, params, 1)
+		assert.Equal(t, "label", params[0].Name)
+		if valid {
+			assert.Equal(t, "STRING", params[0].Type)
+			assert.Equal(t, "hello", *params[0].Value)
+		} else {
+			assert.Equal(t, "VOID", params[0].Type)
+			assert.Nil(t, params[0].Value)
+		}
+	}
 }
 
 func TestParameter_Float(t *testing.T) {

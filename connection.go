@@ -514,8 +514,17 @@ func (c *conn) CheckNamedValue(nv *driver.NamedValue) error {
 	var err error
 	if parameter, ok := nv.Value.(Parameter); ok {
 		nv.Name = parameter.Name
-		parameter.Value, err = driver.DefaultParameterConverter.ConvertValue(parameter.Value)
-		return err
+		converted, err := driver.DefaultParameterConverter.ConvertValue(parameter.Value)
+		if err != nil {
+			return err
+		}
+		// Keep the original numeric widths for inference, but use the SQL
+		// value supplied by a Valuer rather than formatting its Go struct.
+		if _, ok := parameter.Value.(driver.Valuer); ok && parameter.Type == SqlUnkown {
+			parameter.Value = converted
+			nv.Value = parameter
+		}
+		return nil
 	}
 
 	nv.Value, err = driver.DefaultParameterConverter.ConvertValue(nv.Value)
