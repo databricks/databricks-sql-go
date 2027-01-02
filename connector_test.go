@@ -533,6 +533,20 @@ func TestNewConnector(t *testing.T) {
 	})
 }
 
+func TestWithSessionParamsIsolatesQueryTags(t *testing.T) {
+	params := map[string]string{"ansi_mode": "false"}
+	common := WithSessionParams(params)
+
+	first, err := NewConnector(common, WithQueryTags(map[string]string{"team": "analytics"}))
+	require.NoError(t, err)
+	second, err := NewConnector(common, WithQueryTags(map[string]string{"team": "finance"}))
+	require.NoError(t, err)
+
+	assert.Equal(t, "team:analytics", first.(*connector).cfg.SessionParams["QUERY_TAGS"])
+	assert.Equal(t, "team:finance", second.(*connector).cfg.SessionParams["QUERY_TAGS"])
+	assert.Equal(t, map[string]string{"ansi_mode": "false"}, params)
+}
+
 func TestWithQueryTags(t *testing.T) {
 	t.Run("WithQueryTags serializes map into SessionParams QUERY_TAGS", func(t *testing.T) {
 		con, err := NewConnector(
