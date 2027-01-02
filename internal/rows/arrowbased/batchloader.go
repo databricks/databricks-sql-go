@@ -529,7 +529,7 @@ func fetchBatchBytes(
 		if res.StatusCode == http.StatusOK {
 			// Read the full body inside the retry loop so truncated 200 OK
 			// responses are retried just like header-time failures.
-			buf, readErr := io.ReadAll(res.Body)
+			buf, readErr := readCloudFetchBody(res)
 			res.Body.Close() //nolint:errcheck,gosec // G104: close after drain
 			if readErr != nil {
 				if ctx.Err() != nil {
@@ -566,6 +566,35 @@ func fetchBatchBytes(
 	}
 	msg := fmt.Sprintf("%s: %v (after %d retries)", errArrowRowsCloudFetchDownloadFailure, lastErr, retryMax)
 	return nil, dbsqlerrint.NewDriverError(ctx, msg, lastErr).WithCategory(dbsqlerrint.CategoryChunkDownload)
+}
+
+// readCloudFetchBody avoids growing and copying a full result buffer when its
+// length is known. Content-Length is only an allocation hint, not a read limit.
+func readCloudFetchBody(res *http.Response) ([]byte, error) {
+	const (
+		probeSize = 64 << 10
+		// On smaller bodies, the prefix buffer costs more than it saves.
+		minPreallocation = 256 << 10
+		// CloudFetch result files are typically up to 20 MB. Larger or
+		// unknown sizes retain the existing incremental allocation path.
+		maxPreallocation = 20 << 20
+	)
+	if res.ContentLength < minPreallocation || res.ContentLength > maxPreallocation {
+		return io.ReadAll(res.Body)
+	}
+
+	// Do not allocate the advertised size for an empty or immediately
+	// truncated response. First read a small prefix, preserving read errors.
+	buf := new(bytes.Buffer)
+	if _, err := buf.ReadFrom(io.LimitReader(res.Body, probeSize)); err != nil || buf.Len() < probeSize {
+		return buf.Bytes(), err
+	}
+
+	// Leave room for ReadFrom's 512-byte minimum read size so it can
+	// observe EOF without another full-buffer growth.
+	buf.Grow(int(res.ContentLength) - buf.Len() + 512)
+	_, err := buf.ReadFrom(res.Body)
+	return buf.Bytes(), err
 }
 
 func getReader(r io.Reader, useLz4Compression bool) io.Reader {
