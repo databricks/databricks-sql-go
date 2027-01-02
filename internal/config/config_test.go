@@ -976,3 +976,28 @@ func TestConfig_DeepCopy(t *testing.T) {
 		}
 	})
 }
+
+func TestParseDSNWorkspaceRouting(t *testing.T) {
+	const base = "token:secret@example.cloud.databricks.com:443/sql/1.0/warehouses/abc"
+	for _, tc := range []struct {
+		suffix   string
+		wantPath string
+	}{
+		{"?o=123&", "?o=123"},
+		{"%3Fo%3D123?", "?o=123"},
+		{"?", ""},
+	} {
+		t.Run(tc.suffix, func(t *testing.T) {
+			cfg, err := ParseDSN(base + tc.suffix + "catalog=main&ansi_mode=true")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if want := "/sql/1.0/warehouses/abc" + tc.wantPath; cfg.HTTPPath != want {
+				t.Errorf("HTTPPath = %q, want %q", cfg.HTTPPath, want)
+			}
+			if cfg.Catalog != "main" || !reflect.DeepEqual(cfg.SessionParams, map[string]string{"ansi_mode": "true"}) {
+				t.Errorf("catalog = %q, session params = %v", cfg.Catalog, cfg.SessionParams)
+			}
+		})
+	}
+}
